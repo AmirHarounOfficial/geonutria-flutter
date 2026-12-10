@@ -1,193 +1,161 @@
-import 'package:dio/dio.dart';
-import 'package:image_picker/image_picker.dart';
+import 'dart:typed_data';
 
-import '../../../core/error/app_exception.dart';
+import 'package:dio/dio.dart';
+
 import '../../../core/network/api_client.dart';
+import '../../../core/utils/image_guards.dart';
 import 'profile_models.dart';
 
+/// Image types the web file inputs accept (`image/png,image/jpeg,image/webp,image/gif`).
+const acceptedImageMimes = {'image/png', 'image/jpeg', 'image/webp', 'image/gif'};
+
+/// A picked image ready for a multipart upload.
+class UploadImage {
+  const UploadImage(this.bytes, this.filename, this.mime);
+  final Uint8List bytes;
+  final String filename;
+  final String mime;
+
+  /// Null when the bytes are not one of [acceptedImageMimes].
+  static UploadImage? of(Uint8List bytes, String filename) {
+    final mime = sniffImageMime(bytes, fallback: '');
+    if (!acceptedImageMimes.contains(mime)) return null;
+    return UploadImage(bytes, filename, mime);
+  }
+
+  MultipartFile toMultipart() {
+    final parts = mime.split('/');
+    return MultipartFile.fromBytes(
+      bytes,
+      filename: filename,
+      contentType: DioMediaType(parts[0], parts[1]),
+    );
+  }
+}
+
+/// API calls of the web `ProfileView.js` (auth comes from the bearer token).
 class ProfileRepository {
   ProfileRepository(this._api);
 
   final ApiClient _api;
 
-  int? get currentUserId => _api.userId;
+  List<Map<String, dynamic>> _maps(dynamic data) => data is List
+      ? data.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+      : const [];
 
-  // --- Profile Operations ---
-  Future<UserProfile> getProfile(int userId) async {
-    if (userId <= 0) {
-      throw const AppException(
-        'User ID is missing or invalid. Please login again.',
-      );
-    }
-    final data = await _api.get('/profile/', query: {'user_id': userId});
-    if (data is Map) {
-      return UserProfile.fromJson(data.cast<String, dynamic>());
-    }
-    throw const AppException('Invalid response format from profile API');
+  // ── Profile ──────────────────────────────────────────────────────────────
+
+  Future<UserProfile> getProfile() async {
+    final data = await _api.get('/profile/');
+    return UserProfile.fromJson(
+      data is Map ? Map<String, dynamic>.from(data) : const {},
+    );
   }
 
-  Future<List<TeamMember>> getTeam(int userId) async {
-    if (userId <= 0) return [];
+  /// `GET /profile/team` — errors become `[]`.
+  Future<List<TeamMember>> getTeam() async {
     try {
-      final data = await _api.get('/profile/team', query: {'user_id': userId});
-      if (data is List) {
-        return data
-            .whereType<Map>()
-            .map((e) => TeamMember.fromJson(e.cast<String, dynamic>()))
-            .toList();
-      }
-    } catch (_) {}
-    return [];
-  }
-
-  Future<void> updateProfile(
-    int userId, {
-    String? name,
-    String? mobile,
-    int? age,
-    String? sex,
-  }) async {
-    if (userId <= 0) throw const AppException('Invalid user ID');
-    final payload = <String, dynamic>{};
-    if (name != null) payload['name'] = name;
-    if (mobile != null) payload['mobile'] = mobile;
-    if (age != null) payload['age'] = age;
-    if (sex != null) payload['sex'] = sex;
-
-    await _api.put(
-      '/profile/update',
-      query: {'user_id': userId},
-      body: payload,
-    );
-  }
-
-  Future<void> changePassword(
-    int userId, {
-    String? oldPassword,
-    required String newPassword,
-  }) async {
-    if (userId <= 0) throw const AppException('Invalid user ID');
-    final payload = <String, dynamic>{'new_password': newPassword};
-    if (oldPassword != null && oldPassword.isNotEmpty) {
-      payload['old_password'] = oldPassword;
+      return _maps(await _api.get('/profile/team')).map(TeamMember.fromJson).toList();
+    } catch (_) {
+      return const [];
     }
-    await _api.post(
-      '/profile/password',
-      query: {'user_id': userId},
-      body: payload,
-    );
   }
 
-  Future<void> uploadPicture(int userId, XFile file) async {
-    if (userId <= 0) throw const AppException('Invalid user ID');
-    final bytes = await file.readAsBytes();
-    await _api.upload(
+  /// `GET /context/me` → `default_farm_id`.
+  Future<int?> getDefaultFarmId() async {
+    final data = await _api.get('/context/me');
+    final v = data is Map ? data['default_farm_id'] : null;
+    return v is num ? v.toInt() : int.tryParse('${v ?? ''}');
+  }
+
+  /// `PUT /profile/update` → `res.profile` (or null).
+  Future<UserProfile?> updateProfile(Map<String, dynamic> body) async {
+    final res = await _api.put('/profile/update', body: body);
+    final p = res is Map ? res['profile'] : null;
+    return p is Map ? UserProfile.fromJson(Map<String, dynamic>.from(p)) : null;
+  }
+
+  /// `POST /profile/password` → the fresh `token`, if any.
+  Future<String?> changePassword(Map<String, dynamic> body) async {
+    final res = await _api.post('/profile/password', body: body);
+    final token = res is Map ? res['token'] : null;
+    return token is String && token.isNotEmpty ? token : null;
+  }
+
+  /// `POST /profile/picture` (field `file`) → `picture || picture_url`.
+  Future<String?> uploadPicture(UploadImage image) async {
+    final res = await _api.upload(
       '/profile/picture',
-      files: {'file': MultipartFile.fromBytes(bytes, filename: file.name)},
-      fields: {'user_id': userId},
+      files: {'file': image.toMultipart()},
     );
+    if (res is! Map) return null;
+    final p = res['picture'] ?? res['picture_url'];
+    return p?.toString();
   }
 
-  Future<void> addTeamMember(
-    int userId, {
-    required String memberEmail,
-    int? sharedCredits,
-  }) async {
-    if (userId <= 0) throw const AppException('Invalid user ID');
-    final payload = <String, dynamic>{
-      'member_email': memberEmail,
-      'shared_credits': sharedCredits,
-    };
-    await _api.post(
-      '/profile/team/add',
-      query: {'user_id': userId},
-      body: payload,
-    );
-  }
+  Future<void> deletePicture() => _api.delete('/profile/picture');
 
-  Future<void> removeTeamMember(int userId, int memberId) async {
-    if (userId <= 0) throw const AppException('Invalid user ID');
-    await _api.delete(
-      '/profile/team/remove/$memberId',
-      query: {'user_id': userId},
-    );
-  }
+  Future<void> addTeamMember(String memberEmail, int? sharedCredits) =>
+      _api.post('/profile/team/add', body: {
+        'member_email': memberEmail,
+        'shared_credits': sharedCredits,
+      });
 
-  // --- Assets Operations ---
-  Future<List<Farm>> getFarms(int userId) async {
-    if (userId <= 0) return [];
-    try {
-      final data = await _api.get('/assets/farms', query: {'user_id': userId});
-      if (data is List) {
-        return data
-            .whereType<Map>()
-            .map((e) => Farm.fromJson(e.cast<String, dynamic>()))
-            .toList();
-      }
-    } catch (_) {}
-    return [];
-  }
+  Future<void> removeTeamMember(int memberId) =>
+      _api.delete('/profile/team/remove/$memberId');
 
-  Future<List<Crop>> getCrops(int farmId) async {
-    try {
-      final data = await _api.get('/assets/crops', query: {'farm_id': farmId});
-      if (data is List) {
-        return data
-            .whereType<Map>()
-            .map((e) => Crop.fromJson(e.cast<String, dynamic>()))
-            .toList();
-      }
-    } catch (_) {}
-    return [];
-  }
+  // ── Assets ───────────────────────────────────────────────────────────────
 
-  Future<List<TreeItem>> getTrees(int cropId) async {
-    try {
-      final data = await _api.get('/assets/trees', query: {'crop_id': cropId});
-      if (data is List) {
-        return data
-            .whereType<Map>()
-            .map((e) => TreeItem.fromJson(e.cast<String, dynamic>()))
-            .toList();
-      }
-    } catch (_) {}
-    return [];
-  }
+  Future<List<Farm>> getFarms() async =>
+      _maps(await _api.get('/assets/farms')).map(Farm.fromJson).toList();
 
-  Future<List<AssetMedia>> getMedia(String entityType, int entityId) async {
-    try {
-      final data = await _api.get(
-        '/assets/media',
-        query: {'entity_type': entityType, 'entity_id': entityId},
+  Future<List<Crop>> getCrops(int farmId) async => _maps(
+    await _api.get('/assets/crops', query: {'farm_id': farmId}),
+  ).map(Crop.fromJson).toList();
+
+  Future<List<TreeItem>> getTrees(int cropId) async => _maps(
+    await _api.get('/assets/trees', query: {'crop_id': cropId}),
+  ).map(TreeItem.fromJson).toList();
+
+  Future<List<AssetMedia>> getMedia(String entityType, int entityId) async => _maps(
+    await _api.get('/assets/media', query: {
+      'entity_type': entityType,
+      'entity_id': entityId,
+    }),
+  ).map(AssetMedia.fromJson).toList();
+
+  Future<void> createFarm(Map<String, dynamic> body) =>
+      _api.post('/assets/farms', body: body);
+
+  Future<void> createCrop(Map<String, dynamic> body) =>
+      _api.post('/assets/crops', body: body);
+
+  Future<void> createTree(Map<String, dynamic> body) =>
+      _api.post('/assets/trees', body: body);
+
+  /// `DELETE /assets/{farms|crops|trees}/{id}`.
+  Future<void> deleteEntity(String type, int id) =>
+      _api.delete('/assets/${type.toLowerCase()}s/$id');
+
+  /// `POST /assets/upload-media` with `entity_type`, `entity_id` and repeated `files`.
+  Future<void> uploadMedia(String entityType, int entityId, List<UploadImage> files) =>
+      _api.uploadMany(
+        '/assets/upload-media',
+        files: [for (final f in files) MapEntry('files', f.toMultipart())],
+        fields: {'entity_type': entityType, 'entity_id': entityId},
       );
-      if (data is List) {
-        return data
-            .whereType<Map>()
-            .map((e) => AssetMedia.fromJson(e.cast<String, dynamic>()))
-            .toList();
-      }
-    } catch (_) {}
-    return [];
+
+  /// `PUT /context/farm/{id} {context}` → `res.context`.
+  Future<Map<String, dynamic>> saveFarmContext(
+    int farmId,
+    Map<String, dynamic> context,
+  ) async {
+    final res = await _api.put('/context/farm/$farmId', body: {'context': context});
+    final c = res is Map ? res['context'] : null;
+    return c is Map ? Map<String, dynamic>.from(c) : Map<String, dynamic>.from(context);
   }
 
-  Future<void> createFarm(int userId, Map<String, dynamic> farmData) async {
-    await _api.post(
-      '/assets/farms',
-      query: {'user_id': userId},
-      body: farmData,
-    );
-  }
-
-  Future<void> createCrop(Map<String, dynamic> cropData) async {
-    await _api.post('/assets/crops', body: cropData);
-  }
-
-  Future<void> createTree(Map<String, dynamic> treeData) async {
-    await _api.post('/assets/trees', body: treeData);
-  }
-
-  Future<void> deleteEntity(String type, int id) async {
-    final path = '/assets/${type.toLowerCase()}s/$id';
-    await _api.delete(path);
-  }
+  /// `PUT /context/prefs {default_farm_id}`.
+  Future<void> setDefaultFarm(int farmId) =>
+      _api.put('/context/prefs', body: {'default_farm_id': farmId});
 }

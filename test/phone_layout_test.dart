@@ -4,6 +4,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geonutria_mobile/core/localization/app_localizations.dart';
+import 'package:geonutria_mobile/core/localization/web_t.dart';
 import 'package:geonutria_mobile/core/network/api_client.dart';
 import 'package:geonutria_mobile/core/storage/secure_session.dart';
 import 'package:geonutria_mobile/features/auth/bloc/auth_cubit.dart';
@@ -23,6 +24,7 @@ void main() {
     }.entries) {
       testWidgets('${entry.key} fits a phone in $lang', (tester) async {
         FlutterSecureStorage.setMockInitialValues({});
+        await tester.runAsync(WebT.load);
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);

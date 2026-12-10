@@ -70,8 +70,9 @@ class ConsultantRepository {
         'selected_aerial_palms': selection.aerialPalms.toList(),
       },
     );
-    final map = (data as Map).cast<String, dynamic>();
-    return '${map['task_id']}';
+    final taskId = data is Map ? data['task_id'] : null;
+    if (taskId == null || '$taskId'.isEmpty) throw Exception('Failed to start AI task');
+    return '$taskId';
   }
 
   /// `GET /ai-consultant/status/{task_id}`.
@@ -93,5 +94,7 @@ class TaskStatus {
   final String? error;
 
   bool get isDone => status == 'completed';
-  bool get isFailed => status == 'failed' || status == 'not_found';
+
+  /// Only `failed` stops the web poll; anything else keeps polling.
+  bool get isFailed => status == 'failed';
 }

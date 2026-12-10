@@ -1,133 +1,137 @@
+import 'package:dio/dio.dart' show MultipartFile, Response;
+
 import '../../../core/network/api_client.dart';
 
-class AdminAnalytics {
-  const AdminAnalytics({
-    this.totalUsers = 0,
-    this.totalRevenue = 0,
-    this.totalAiRuns = 0,
-  });
+typedef Json = Map<String, dynamic>;
 
-  final int totalUsers;
-  final double totalRevenue;
-  final int totalAiRuns;
-
-  factory AdminAnalytics.fromJson(Map<String, dynamic> j) => AdminAnalytics(
-    totalUsers: (j['total_users'] as num?)?.toInt() ?? 0,
-    totalRevenue: (j['revenue'] as num?)?.toDouble() ?? 0.0,
-    totalAiRuns: (j['total_ai_runs'] as num?)?.toInt() ?? 0,
-  );
-}
-
-class AdminUser {
-  const AdminUser({
-    required this.id,
-    required this.name,
-    required this.email,
-    required this.role,
-    this.aiCredits = 0,
-    this.subscriptionPlan,
-    this.isVerified = false,
-  });
-
-  final int id;
-  final String name;
-  final String email;
-  final String role;
-  final int aiCredits;
-  final String? subscriptionPlan;
-  final bool isVerified;
-
-  factory AdminUser.fromJson(Map<String, dynamic> j) => AdminUser(
-    id: (j['id'] as num).toInt(),
-    name: (j['name'] ?? 'User ${j['id']}').toString(),
-    email: (j['email'] ?? '').toString(),
-    role: (j['role'] ?? 'User').toString(),
-    aiCredits: (j['ai_credits'] as num?)?.toInt() ?? 0,
-    subscriptionPlan: j['subscription_plan']?.toString(),
-    isVerified: j['is_verified'] == 1 || j['is_verified'] == true,
-  );
-}
-
-class PendingPayment {
-  const PendingPayment({
-    required this.id,
-    required this.amount,
-    required this.paymentMethod,
-    required this.status,
-    this.screenshotPath,
-    this.userName,
-    this.userEmail,
-    this.paymentDate,
-  });
-
-  final int id;
-  final double amount;
-  final String paymentMethod;
-  final String status;
-  final String? screenshotPath;
-  final String? userName;
-  final String? userEmail;
-  final String? paymentDate;
-
-  factory PendingPayment.fromJson(Map<String, dynamic> j) {
-    final userMap = j['user'] is Map ? j['user'] as Map : null;
-    return PendingPayment(
-      id: (j['id'] as num).toInt(),
-      amount: (j['amount'] as num?)?.toDouble() ?? 0.0,
-      paymentMethod: (j['payment_method'] ?? 'Transfer').toString(),
-      status: (j['status'] ?? 'Pending').toString(),
-      screenshotPath: j['transfer_screenshot_path']?.toString(),
-      userName: userMap?['name']?.toString(),
-      userEmail: userMap?['email']?.toString(),
-      paymentDate: j['payment_date']?.toString(),
-    );
-  }
-}
-
+/// Every admin call the web `AdminDashboardView` and `components/admin/*`
+/// make, with the same paths, query strings and bodies. `admin_id` is sent
+/// exactly where the web sends it (the server checks it against the token).
 class AdminRepository {
   AdminRepository(this._api);
 
   final ApiClient _api;
 
-  int get _uid => _api.userId ?? 0;
+  /// Web `adminId = currentUserId`.
+  int? get adminId => _api.userId;
 
-  Future<AdminAnalytics> fetchAnalytics() async {
-    final data = await _api.get('/admin/analytics', query: {'user_id': _uid});
-    if (data is Map) {
-      return AdminAnalytics.fromJson(data.cast<String, dynamic>());
-    }
-    return const AdminAnalytics();
-  }
+  static List<Json> _list(dynamic d) => d is List
+      ? d.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+      : <Json>[];
 
-  Future<List<AdminUser>> fetchUsers() async {
-    final data = await _api.get('/admin/users', query: {'admin_id': _uid});
-    if (data is List) {
-      return data
-          .whereType<Map>()
-          .map((e) => AdminUser.fromJson(e.cast<String, dynamic>()))
-          .toList();
-    }
-    return const [];
-  }
+  static Json _map(dynamic d) =>
+      d is Map ? Map<String, dynamic>.from(d) : <String, dynamic>{};
 
-  Future<List<PendingPayment>> fetchPendingPayments() async {
-    final data = await _api.get(
-      '/admin/payments/pending',
-      query: {'admin_id': _uid},
-    );
-    if (data is List) {
-      return data
-          .whereType<Map>()
-          .map((e) => PendingPayment.fromJson(e.cast<String, dynamic>()))
-          .toList();
-    }
-    return const [];
-  }
+  // ── Overview ──────────────────────────────────────────────────────────────
+  Future<Json> analytics() async =>
+      _map(await _api.get('/admin/analytics', query: {'user_id': adminId}));
 
-  Future<void> updatePaymentStatus(int billingId, String status) async {
-    await _api.put(
-      '/admin/payments/$billingId/status',
-      body: {'admin_id': _uid, 'status': status},
-    );
-  }
+  // ── Users ─────────────────────────────────────────────────────────────────
+  Future<List<Json>> users() async =>
+      _list(await _api.get('/admin/users', query: {'admin_id': adminId}));
+
+  Future<Json> userProfile(int userId) async => _map(await _api.get(
+        '/admin/users/$userId/profile',
+        query: {'admin_id': adminId},
+      ));
+
+  Future<void> saveCredits(int userId, int credits) => _api.put(
+        '/admin/users/$userId/credits',
+        body: {'admin_id': adminId, 'ai_credits': credits},
+      );
+
+  Future<void> saveFeatures(int userId, Map<String, dynamic> features) =>
+      _api.put(
+        '/admin/users/$userId/features',
+        body: {'admin_id': adminId, 'features': features},
+      );
+
+  // ── IoT fleet ─────────────────────────────────────────────────────────────
+  Future<List<Json>> devices() async =>
+      _list(await _api.get('/devices', query: {'user_id': adminId}));
+
+  Future<Json> iotHistory(int deviceId) async =>
+      _map(await _api.get('/iot-history/$deviceId'));
+
+  Future<Json> deviceReadings(int deviceId) async => _map(await _api.get(
+        '/admin/devices/$deviceId/readings',
+        query: {'admin_id': adminId},
+      ));
+
+  Future<void> createDevice(Json payload) =>
+      _api.post('/admin/devices', body: payload);
+
+  Future<void> updateDevice(int id, Json payload) =>
+      _api.put('/admin/devices/$id', body: payload);
+
+  /// Web: `ApiService.delete(url, { admin_id })` (JSON body).
+  Future<void> deleteDevice(int id) =>
+      _api.delete('/admin/devices/$id', body: {'admin_id': adminId});
+
+  Future<Json> testMqtt(List<String> topics) async => _map(await _api.post(
+        '/admin/test-mqtt',
+        body: {'topics': topics, 'admin_id': adminId},
+      ));
+
+  // ── Actuators ─────────────────────────────────────────────────────────────
+  Future<List<Json>> actuators() async =>
+      _list(await _api.get('/admin/actuators', query: {'admin_id': adminId}));
+
+  Future<Json> createActuator(Json payload) async =>
+      _map(await _api.post('/admin/actuators', body: payload));
+
+  Future<Json> updateActuator(int id, Json payload) async =>
+      _map(await _api.put('/admin/actuators/$id', body: payload));
+
+  Future<void> deleteActuator(int id) =>
+      _api.delete('/admin/actuators/$id', query: {'admin_id': adminId});
+
+  // ── Approvals ─────────────────────────────────────────────────────────────
+  Future<List<Json>> pendingPayments() async => _list(await _api.get(
+        '/admin/payments/pending',
+        query: {'admin_id': adminId},
+      ));
+
+  Future<void> setPaymentStatus(int billingId, String status) => _api.put(
+        '/admin/payments/$billingId/status',
+        body: {'admin_id': adminId, 'status': status},
+      );
+
+  Future<Response<List<int>>> receipt(int billingId) =>
+      _api.getBytes('/admin/payments/$billingId/receipt');
+
+  // ── Tutorials ─────────────────────────────────────────────────────────────
+  Future<List<Json>> tutorials() async => _list(await _api.get('/tutorials'));
+
+  Future<Json> createTutorial(Json body) async =>
+      _map(await _api.post('/tutorials', body: body));
+
+  Future<void> updateTutorial(int id, Json body) =>
+      _api.put('/tutorials/$id', body: body);
+
+  Future<void> deleteTutorial(int id) => _api.delete('/tutorials/$id');
+
+  Future<Json> uploadTutorialVideo(int id, MultipartFile file) async =>
+      _map(await _api.upload('/tutorials/$id/video', files: {'file': file}));
+
+  // ── Sponsored products ────────────────────────────────────────────────────
+  Future<List<Json>> sponsored() async =>
+      _list(await _api.get('/admin/sponsored'));
+
+  Future<Json> createSponsored(Json body) async =>
+      _map(await _api.post('/admin/sponsored', body: body));
+
+  Future<void> updateSponsored(int id, Json body) =>
+      _api.put('/admin/sponsored/$id', body: body);
+
+  Future<void> deleteSponsored(int id) => _api.delete('/admin/sponsored/$id');
+
+  Future<Json> uploadSponsoredImage(int id, MultipartFile file) async => _map(
+      await _api.upload('/admin/sponsored/$id/image', files: {'file': file}));
+
+  // ── AI & payment settings ─────────────────────────────────────────────────
+  Future<Json> aiSettings() async => _map(await _api.get('/admin/ai-settings'));
+
+  Future<Json> saveAiSettings(Json body) async =>
+      _map(await _api.put('/admin/ai-settings', body: body));
 }

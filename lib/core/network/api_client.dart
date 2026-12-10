@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
@@ -6,15 +7,14 @@ import 'package:flutter/foundation.dart';
 
 import '../config/env.dart';
 import '../error/app_exception.dart';
+import '../localization/app_lang.dart';
 import '../logging/in_app_log_service.dart';
 import '../storage/secure_session.dart';
+import 'app_events.dart';
 import 'paywall_notifier.dart';
+import 'sse.dart';
 import '../../features/report/report_store.dart';
 
-/// Thin wrapper over Dio that mirrors the web `apiService.js`:
-/// generic get/post/put/delete + multipart upload + PDF download, with the
-/// backend's quirks centralized here (402 -> [InsufficientCreditsException],
-/// `user_id` as the auth credential rather than a bearer token).
 /// A single streamed token, tagged with which channel it belongs to.
 class ChatToken {
   const ChatToken._(this.text, this.isReasoning);
@@ -28,6 +28,12 @@ class ChatToken {
   final bool isReasoning;
 }
 
+/// Thin wrapper over Dio that mirrors the web `apiService.js`:
+/// - `Authorization: Bearer <token>` and `Accept-Language` on every call;
+/// - `X-Credits-Remaining` / `X-Team-Credits` -> [CreditsUpdated];
+/// - 401 while signed in -> [SessionExpired]; 402 -> paywall +
+///   [InsufficientCreditsException];
+/// - FastAPI `detail` (string or validation array) -> [AppException].
 class ApiClient {
   ApiClient(this._session, {PaywallNotifier? paywall, Dio? dio})
     : _paywall = paywall,
@@ -35,12 +41,22 @@ class ApiClient {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
+          final token = _session.tokenSync;
+          final auth = options.headers['Authorization'];
+          final external = options.uri.host.isNotEmpty &&
+              !options.uri.toString().startsWith(Env.apiBaseUrl);
+          if (!external && token != null && token.isNotEmpty && (auth == null || auth == 'Bearer')) {
+            options.headers['Authorization'] = 'Bearer $token';
+          }
+          if (!external) {
+            options.headers.putIfAbsent('Accept-Language', () => AppLang.isAr ? 'ar' : 'en');
+          }
           reports.useUser(userId);
           options.extra['session_user_id'] = userId;
           final queryStr = options.queryParameters.isNotEmpty
               ? '\nQuery Parameters:\n${_formatJson(options.queryParameters)}'
               : '';
-          final bodyStr = options.data != null
+          final bodyStr = options.data != null && options.data is! FormData
               ? '\nRequest Body:\n${_formatJson(options.data)}'
               : '';
           InAppLogService.instance.network(
@@ -55,7 +71,9 @@ class ApiClient {
           handler.next(options);
         },
         onResponse: (response, handler) {
-          if (response.requestOptions.extra['session_user_id'] == userId) {
+          _publishMeta(response);
+          if (response.requestOptions.extra['session_user_id'] == userId &&
+              response.requestOptions.responseType != ResponseType.stream) {
             reports.capture(
               response.requestOptions.path,
               response.data,
@@ -68,7 +86,9 @@ class ApiClient {
             url: response.requestOptions.uri.toString(),
             statusCode: response.statusCode,
             message: 'Response <- OK',
-            details: kDebugMode && !_sensitivePath(response.requestOptions.path)
+            details: kDebugMode &&
+                    !_sensitivePath(response.requestOptions.path) &&
+                    response.requestOptions.responseType == ResponseType.json
                 ? 'Incoming Response Body:\n${_formatJson(response.data)}'
                 : null,
           );
@@ -76,7 +96,7 @@ class ApiClient {
         },
         onError: (e, handler) {
           final respData = e.response?.data;
-          final respStr = respData != null
+          final respStr = respData != null && respData is! ResponseBody
               ? '\nIncoming Response Body:\n${_formatJson(respData)}'
               : '';
           InAppLogService.instance.network(
@@ -88,7 +108,14 @@ class ApiClient {
                 'Type: ${e.type}\nStatus Code: ${e.response?.statusCode}\nError: ${e.error}$respStr',
             isError: true,
           );
-          if (e.response?.statusCode == 402) {
+          final resp = e.response;
+          if (resp != null) _publishMeta(resp);
+          if (resp?.statusCode == 401 &&
+              _session.tokenSync != null &&
+              !_publicPath(e.requestOptions.path)) {
+            AppEvents.emit(const SessionExpired());
+          }
+          if (resp?.statusCode == 402) {
             _paywall?.trigger();
             handler.reject(
               DioException(
@@ -104,22 +131,15 @@ class ApiClient {
         },
       ),
     );
-    if (kDebugMode) {
-      _dio.interceptors.add(
-        LogInterceptor(
-          requestBody: false,
-          responseBody: false,
-          requestHeader: false,
-          responseHeader: false,
-        ),
-      );
-    }
   }
 
   final SecureSession _session;
   final PaywallNotifier? _paywall;
   final Dio _dio;
   final ReportStore reports = ReportStore();
+
+  /// The underlying Dio, for features that need raw byte downloads.
+  Dio get dio => _dio;
 
   Future<String?> reportImage(String? path) async {
     if (path == null || path.isEmpty) return null;
@@ -132,8 +152,7 @@ class ApiClient {
         ),
       );
       final bytes = response.data;
-      if (bytes == null || bytes.isEmpty || bytes.length > 10000000)
-        return null;
+      if (bytes == null || bytes.isEmpty || bytes.length > 10000000) return null;
       final codec = await ui.instantiateImageCodec(
         Uint8List.fromList(bytes),
         targetWidth: 800,
@@ -142,9 +161,7 @@ class ApiClient {
       try {
         final frame = await codec.getNextFrame();
         try {
-          final data = await frame.image.toByteData(
-            format: ui.ImageByteFormat.png,
-          );
+          final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
           if (data == null || data.lengthInBytes > 500000) return null;
           return 'data:image/png;base64,${base64Encode(data.buffer.asUint8List())}';
         } finally {
@@ -161,17 +178,62 @@ class ApiClient {
   static final BaseOptions _options = BaseOptions(
     baseUrl: Env.apiBaseUrl,
     connectTimeout: const Duration(seconds: 30),
-    receiveTimeout: const Duration(seconds: 120),
+    receiveTimeout: const Duration(seconds: 180),
     headers: {'Accept': 'application/json'},
   );
 
   int? get userId => _session.userId;
 
-  /// Merge the current `user_id` into a query map (the backend's auth scheme).
+  /// Current bearer token (for WebSocket `?token=` and raw downloads).
+  String? get token => _session.tokenSync;
+
+  /// `wsUrl(path)` from apiService.js: ws(s) URL with `?token=`.
+  String wsUrl(String path) {
+    final base = Env.wsBaseUrl.replaceFirst(RegExp(r'/+$'), '');
+    final p = path.startsWith('/') ? path : '/$path';
+    final t = Uri.encodeQueryComponent(token ?? '');
+    return '$base$p${p.contains('?') ? '&' : '?'}token=$t';
+  }
+
+  /// Headers for requests made outside Dio (e.g. authenticated images).
+  Map<String, String> get authHeaders => {
+    if (token != null && token!.isNotEmpty) 'Authorization': 'Bearer $token',
+    'Accept-Language': AppLang.isAr ? 'ar' : 'en',
+  };
+
+  /// Merge the current `user_id` into a query map. The server checks it
+  /// against the bearer token (a mismatch is a 403).
   Map<String, dynamic> authQuery([Map<String, dynamic>? extra]) {
     final uid = _session.userId;
     return {'user_id': ?uid, ...?extra};
   }
+
+  void _publishMeta(Response<dynamic> response) {
+    try {
+      final remaining = response.headers.value('x-credits-remaining');
+      if (remaining != null && remaining.isNotEmpty) {
+        final ai = int.tryParse(remaining) ?? double.tryParse(remaining)?.toInt();
+        if (ai != null) {
+          final team = response.headers.value('x-team-credits');
+          final charged = response.headers.value('x-credits-charged');
+          AppEvents.emit(CreditsUpdated(
+            aiCredits: ai,
+            teamCredits: team == null || team.isEmpty ? null : int.tryParse(team),
+            charged: int.tryParse(charged ?? '') ?? 0,
+          ));
+        }
+      }
+    } catch (_) {
+      // Bookkeeping must never break a request.
+    }
+  }
+
+  static const _publicPaths = {
+    '/login', '/register', '/verify-otp', '/resend-otp', '/google-login',
+    '/google-register', '/forgot-password', '/reset-password', '/app-config',
+  };
+
+  bool _publicPath(String path) => _publicPaths.contains(path.split('?').first);
 
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     return _wrap(() async {
@@ -180,44 +242,28 @@ class ApiClient {
     });
   }
 
-  Future<dynamic> post(
-    String path, {
-    Object? body,
-    Map<String, dynamic>? query,
-  }) async {
+  Future<dynamic> post(String path, {Object? body, Map<String, dynamic>? query}) async {
     return _wrap(() async {
       final res = await _dio.post(path, data: body, queryParameters: query);
       return res.data;
     });
   }
 
-  Future<dynamic> put(
-    String path, {
-    Object? body,
-    Map<String, dynamic>? query,
-  }) async {
+  Future<dynamic> put(String path, {Object? body, Map<String, dynamic>? query}) async {
     return _wrap(() async {
       final res = await _dio.put(path, data: body, queryParameters: query);
       return res.data;
     });
   }
 
-  Future<dynamic> patch(
-    String path, {
-    Object? body,
-    Map<String, dynamic>? query,
-  }) async {
+  Future<dynamic> patch(String path, {Object? body, Map<String, dynamic>? query}) async {
     return _wrap(() async {
       final res = await _dio.patch(path, data: body, queryParameters: query);
       return res.data;
     });
   }
 
-  Future<dynamic> delete(
-    String path, {
-    Object? body,
-    Map<String, dynamic>? query,
-  }) async {
+  Future<dynamic> delete(String path, {Object? body, Map<String, dynamic>? query}) async {
     return _wrap(() async {
       final res = await _dio.delete(path, data: body, queryParameters: query);
       return res.data;
@@ -230,119 +276,142 @@ class ApiClient {
     required Map<String, MultipartFile> files,
     Map<String, dynamic>? fields,
     Map<String, dynamic>? query,
+    String method = 'POST',
+  }) async {
+    return uploadMany(
+      path,
+      files: [for (final e in files.entries) MapEntry(e.key, e.value)],
+      fields: fields,
+      query: query,
+      method: method,
+    );
+  }
+
+  /// Multipart upload allowing repeated field names (e.g. several `files`).
+  Future<dynamic> uploadMany(
+    String path, {
+    required List<MapEntry<String, MultipartFile>> files,
+    Map<String, dynamic>? fields,
+    Map<String, dynamic>? query,
+    String method = 'POST',
   }) async {
     return _wrap(() async {
       final form = FormData();
-      fields?.forEach((k, v) => form.fields.add(MapEntry(k, '$v')));
-      files.forEach((k, v) => form.files.add(MapEntry(k, v)));
-      final res = await _dio.post(path, data: form, queryParameters: query);
+      fields?.forEach((k, v) {
+        if (v != null) form.fields.add(MapEntry(k, '$v'));
+      });
+      form.files.addAll(files);
+      final res = await _dio.request(
+        path,
+        data: form,
+        queryParameters: query,
+        options: Options(method: method),
+      );
       return res.data;
     });
   }
 
-  /// POST that streams an OpenAI-style SSE response (`/v1/openrouter-chat`),
-  /// yielding incremental `choices[0].delta.content` text tokens.
-  /// One token from the chat stream.
-  ///
-  /// The reasoning model emits its working separately from its answer, so the
-  /// two are kept apart rather than concatenated — otherwise the chain of
-  /// thought lands in the middle of the reply.
-  Stream<ChatToken> streamChatTokens(String path, {Object? body}) async* {
+  /// GET raw bytes (receipts, images behind auth).
+  Future<Response<List<int>>> getBytes(String path, {Map<String, dynamic>? query}) {
+    return _wrap(() => _dio.get<List<int>>(
+          path,
+          queryParameters: query,
+          options: Options(responseType: ResponseType.bytes),
+        ));
+  }
+
+  /// POST that streams an SSE AI response and yields decoded events
+  /// (web `readSSE`). Credits are re-read once the stream ends, because the
+  /// server charges when a stream starts and refunds if the AI fails.
+  Stream<SseEvent> streamSse(String path, {Object? body, Map<String, dynamic>? query}) async* {
     final streamUser = userId;
     final answer = StringBuffer();
-    final resp = await _wrap(
-      () => _dio.post(
+    Response<dynamic> resp;
+    try {
+      resp = await _dio.post(
         path,
         data: body,
+        queryParameters: query,
         options: Options(
           responseType: ResponseType.stream,
           headers: {'Accept': 'text/event-stream'},
         ),
-      ),
-    );
+      );
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      if (data is ResponseBody && e.error is! AppException) {
+        String text = '';
+        try {
+          text = await utf8.decoder.bind(data.stream.cast<List<int>>()).join();
+        } catch (_) {}
+        dynamic parsed = text;
+        try {
+          parsed = jsonDecode(text);
+        } catch (_) {}
+        final msg = _extractMessage(parsed);
+        throw AppException(
+          msg ?? 'API Error (${e.response?.statusCode})',
+          statusCode: e.response?.statusCode,
+        );
+      }
+      throw _mapDio(e);
+    }
 
-    Stream<String> lineStream;
+    final decoder = SseDecoder();
     final data = resp.data;
+    Stream<String> chunks;
     if (data is ResponseBody) {
-      lineStream = data.stream
-          .cast<List<int>>()
-          .transform(utf8.decoder)
-          .transform(const LineSplitter());
+      chunks = utf8.decoder.bind(data.stream.cast<List<int>>());
     } else if (data is String) {
-      lineStream = Stream.fromIterable(data.split('\n'));
+      chunks = Stream.value(data);
     } else if (data is List<int>) {
-      lineStream = Stream.value(
-        utf8.decode(data),
-      ).transform(const LineSplitter());
-    } else if (data != null) {
-      lineStream = Stream.value(
-        data.toString(),
-      ).transform(const LineSplitter());
+      chunks = Stream.value(utf8.decode(data, allowMalformed: true));
+    } else if (data is Map || data is List) {
+      // A server that answered with plain JSON instead of a stream.
+      chunks = Stream.value('data: ${jsonEncode(data)}\n\n');
     } else {
-      return;
+      chunks = const Stream.empty();
     }
+    var finished = false;
+    try {
+      await for (final chunk in chunks) {
+        for (final ev in decoder.add(chunk)) {
+          if (ev.done) {
+            finished = true;
+            break;
+          }
+          if (ev.content != null) answer.write(ev.content);
+          yield ev;
+        }
+        if (finished) break;
+      }
+      if (!finished) {
+        for (final ev in decoder.close()) {
+          if (ev.done) break;
+          if (ev.content != null) answer.write(ev.content);
+          yield ev;
+        }
+      }
+    } finally {
+      Timer(const Duration(milliseconds: 300), () => AppEvents.emit(const RefreshCredits()));
+      if (streamUser == userId && body is Map) {
+        reports.captureStream(path, body, answer.toString());
+      }
+    }
+  }
 
-    await for (final line in lineStream) {
-      if (!line.startsWith('data:')) continue;
-      final payload = line.substring(5).trim();
-      if (payload.isEmpty || payload == '[DONE]') {
-        if (payload == '[DONE]') break;
-        continue;
-      }
-      try {
-        final json = jsonDecode(payload) as Map<String, dynamic>;
-        final err = json['error'];
-        if (err is Map && err['message'] != null) {
-          throw AppException('${err['message']}');
-        }
-        final choices = json['choices'];
-        if (choices is List && choices.isNotEmpty) {
-          final delta = (choices.first as Map)['delta'];
-          if (delta is Map) {
-            String? reasoning = delta['reasoning']?.toString();
-            if (reasoning == null || reasoning.isEmpty) {
-              final details = delta['reasoning_details'];
-              if (details is List && details.isNotEmpty) {
-                reasoning = details
-                    .whereType<Map>()
-                    .map((d) => d['text'] ?? '')
-                    .join();
-              }
-            }
-            if (reasoning != null && reasoning.isNotEmpty) {
-              yield ChatToken.reasoning(reasoning);
-            }
-            final content = delta['content'];
-            if (content is String && content.isNotEmpty) {
-              answer.write(content);
-              yield ChatToken.content(content);
-            }
-          }
-        } else {
-          // Some providers send a plain message instead of a delta.
-          final content = (json['message'] as Map?)?['content'];
-          if (content is String && content.isNotEmpty) {
-            answer.write(content);
-            yield ChatToken.content(content);
-          }
-        }
-      } on AppException {
-        rethrow;
-      } catch (_) {
-        // Ignore keep-alive / non-JSON lines.
-      }
-    }
-    if (streamUser == userId && body is Map) {
-      reports.captureStream(path, body, answer.toString());
+  /// Adapter over [streamSse] for call sites that want plain tokens; throws
+  /// on a stream `error` event.
+  Stream<ChatToken> streamChatTokens(String path, {Object? body}) async* {
+    await for (final ev in streamSse(path, body: body)) {
+      if (ev.error != null) throw AppException(ev.error!);
+      if (ev.reasoning != null && ev.reasoning!.isNotEmpty) yield ChatToken.reasoning(ev.reasoning!);
+      if (ev.content != null && ev.content!.isNotEmpty) yield ChatToken.content(ev.content!);
     }
   }
 
   /// Uploads an attachment for the AI chat and returns the multimodal content
   /// block to embed in the message.
-  ///
-  /// Worth the round trip: the server compresses anything over 1 MB, and a
-  /// phone photo is routinely several megabytes. Encoding it locally would
-  /// push a base64 payload of that size through the request.
   Future<Map<String, dynamic>?> uploadChatMedia({
     required List<int> bytes,
     required String fileName,
@@ -358,10 +427,11 @@ class ApiClient {
     return null;
   }
 
-  /// POST that expects a binary PDF response (report generation).
+  /// POST that expects a binary PDF response (`postPdf` + `describePdfFailure`).
   Future<Uint8List> postPdf(String path, {Object? body}) async {
-    return _wrap(() async {
-      final res = await _dio.post(
+    Response<List<int>> res;
+    try {
+      res = await _dio.post<List<int>>(
         path,
         data: body,
         options: Options(
@@ -369,74 +439,123 @@ class ApiClient {
           headers: {'Accept': 'application/pdf'},
         ),
       );
-      final bytes = Uint8List.fromList(res.data as List<int>);
-      if (!(res.headers.value('content-type') ?? '').toLowerCase().contains(
-            'application/pdf',
-          ) ||
-          bytes.length < 5 ||
-          utf8.decode(bytes.take(5).toList(), allowMalformed: true) !=
-              '%PDF-') {
-        throw const AppException(
-          'The server did not return a valid PDF. Please try again.',
-        );
+    } on DioException catch (e) {
+      final err = e.error;
+      if (err is AppException) throw err;
+      final status = e.response?.statusCode;
+      final raw = e.response?.data;
+      if (raw is List<int>) {
+        throw AppException(_describePdfFailure(status, raw), statusCode: status);
       }
-      return bytes;
-    });
+      throw _mapDio(e);
+    }
+    final bytes = Uint8List.fromList(res.data ?? const []);
+    final type = (res.headers.value('content-type') ?? '').toLowerCase();
+    if (!type.contains('application/pdf')) {
+      throw AppException(_describePdfFailure(res.statusCode, bytes));
+    }
+    if (bytes.isEmpty) {
+      throw AppException(AppLang.isAr
+          ? 'أعاد الخادم ملف PDF فارغاً. حاول مرة أخرى.'
+          : 'The server returned an empty PDF file. Please try again.');
+    }
+    // Content-Type alone is not proof: a real PDF starts with "%PDF".
+    final head = utf8.decode(bytes.take(1024).toList(), allowMalformed: true);
+    if (!head.contains('%PDF')) {
+      throw AppException(_describePdfFailure(res.statusCode, bytes));
+    }
+    return bytes;
+  }
+
+  String _describePdfFailure(int? status, List<int> raw) {
+    final text = utf8.decode(raw, allowMalformed: true).trim();
+    final ok = status != null && status >= 200 && status < 300;
+    try {
+      final json = jsonDecode(text);
+      if (json is Map) {
+        final d = json['detail'];
+        if (d is String) return 'The server could not build the PDF (HTTP $status): $d';
+        if (d is List) {
+          final parts = d.take(5).map((x) {
+            if (x is Map) {
+              final loc = x['loc'] is List ? (x['loc'] as List).join('.') : '${x['loc'] ?? ''}';
+              return '$loc: ${x['msg'] ?? ''}';
+            }
+            return '$x';
+          }).join('; ');
+          return 'The server rejected the report data (HTTP $status): $parts';
+        }
+        if (ok) {
+          return 'The server returned report data instead of a PDF. Please try again.';
+        }
+      }
+    } catch (_) {}
+    if (text.startsWith('<')) {
+      return ok
+          ? 'The server returned an HTML page instead of a PDF. Please try again.'
+          : 'The server returned an error page (HTTP $status). Please try again.';
+    }
+    return 'The server did not return a valid PDF (HTTP $status). Please try again.';
   }
 
   Future<T> _wrap<T>(Future<T> Function() run) async {
     try {
       return await run();
     } on DioException catch (e) {
-      final err = e.error;
-      if (err is AppException) throw err;
-      final serverMsg = _extractMessage(e.response?.data);
-      if (serverMsg != null && serverMsg.isNotEmpty) {
-        if (serverMsg.trim() == 'Internal Server Error' ||
-            e.response?.statusCode == 500) {
-          throw const AppException(
-            'Server temporarily unavailable. Please try again shortly.',
-            statusCode: 500,
-          );
-        }
-        throw AppException(serverMsg, statusCode: e.response?.statusCode);
-      }
-      if (e.type == DioExceptionType.connectionTimeout ||
-          e.type == DioExceptionType.receiveTimeout ||
-          e.type == DioExceptionType.connectionError ||
-          e.type == DioExceptionType.unknown) {
-        if (kIsWeb) {
-          final isXmlErr =
-              e.toString().contains('XMLHttpRequest') ||
-              e.message?.contains('XMLHttpRequest') == true ||
-              e.error?.toString().contains('XMLHttpRequest') == true;
-          if (isXmlErr) {
-            throw NetworkException(
-              'Browser CORS / Network error connecting to ${Env.apiBaseUrl}. Ensure CORS preflight is configured on the server, or test on Android / iOS / Desktop.',
-            );
-          }
-          throw NetworkException(
-            'Unable to connect to backend server (${Env.apiBaseUrl}). Please check server network connection.',
-          );
-        }
-        throw const NetworkException();
-      }
-      final code = e.response?.statusCode;
-      if (code == 500) {
-        throw const AppException(
-          'Server temporarily unavailable. Please try again shortly.',
-          statusCode: 500,
-        );
-      }
-      final msg = 'Request failed${code != null ? ' ($code)' : ''}';
-      throw AppException(msg, statusCode: code);
+      throw _mapDio(e);
     }
   }
 
+  /// `errorFromResponse` from apiService.js plus network handling.
+  AppException _mapDio(DioException e) {
+    final err = e.error;
+    if (err is AppException) return err;
+    final code = e.response?.statusCode;
+    final serverMsg = _extractMessage(e.response?.data);
+    if (serverMsg != null && serverMsg.isNotEmpty) {
+      if (serverMsg.trim() == 'Internal Server Error') {
+        return AppException(
+          AppLang.isAr
+              ? 'الخادم غير متاح مؤقتاً. حاول مرة أخرى بعد قليل.'
+              : 'Server temporarily unavailable. Please try again shortly.',
+          statusCode: code ?? 500,
+        );
+      }
+      return AppException(serverMsg, statusCode: code);
+    }
+    if (e.response == null) {
+      return NetworkException(
+        AppLang.isAr
+            ? 'تعذر الاتصال بالخادم. تأكد من الإنترنت وحاول مرة أخرى.'
+            : 'Could not reach the server. Check your connection and try again.',
+      );
+    }
+    return AppException('Request failed${code != null ? ' (HTTP $code)' : ''}', statusCode: code);
+  }
+
   String? _extractMessage(dynamic data) {
-    if (data is Map && data['detail'] != null) return '${data['detail']}';
-    if (data is Map && data['message'] != null) return '${data['message']}';
-    if (data is String && data.isNotEmpty) return data;
+    if (data is List<int>) {
+      try {
+        data = jsonDecode(utf8.decode(data, allowMalformed: true));
+      } catch (_) {
+        return null;
+      }
+    }
+    if (data is Map) {
+      final detail = data['detail'];
+      if (detail is String && detail.isNotEmpty) return detail;
+      if (detail is List && detail.isNotEmpty) {
+        return detail.map((d) => d is Map ? '${d['msg'] ?? d}' : '$d').join('; ');
+      }
+      if (detail != null) return '$detail';
+      if (data['message'] != null) return '${data['message']}';
+      return null;
+    }
+    if (data is String && data.trim().isNotEmpty) {
+      final t = data.trim();
+      if (t.startsWith('<')) return null; // HTML error page
+      return t.length > 300 ? t.substring(0, 300) : t;
+    }
     return null;
   }
 }
@@ -447,7 +566,8 @@ String _formatJson(dynamic data) {
   try {
     if (data is Map || data is List) {
       const encoder = JsonEncoder.withIndent('  ');
-      return encoder.convert(data);
+      final out = encoder.convert(data);
+      return out.length > 4000 ? '${out.substring(0, 4000)}…' : out;
     }
     if (data is String && (data.startsWith('{') || data.startsWith('['))) {
       final decoded = jsonDecode(data);
@@ -455,7 +575,8 @@ String _formatJson(dynamic data) {
       return encoder.convert(decoded);
     }
   } catch (_) {}
-  return '$data';
+  final s = '$data';
+  return s.length > 4000 ? '${s.substring(0, 4000)}…' : s;
 }
 
 bool _sensitivePath(String path) =>
@@ -465,17 +586,15 @@ bool _sensitivePath(String path) =>
     path.contains('otp');
 
 dynamic _redact(dynamic data) {
-  if (data is Map)
+  if (data is Map) {
     return {
       for (final entry in data.entries)
-        entry.key:
-            RegExp(
-              'password|token|authorization|cookie|otp',
-              caseSensitive: false,
-            ).hasMatch('${entry.key}')
+        entry.key: RegExp('password|token|authorization|cookie|otp', caseSensitive: false)
+                .hasMatch('${entry.key}')
             ? '[REDACTED]'
             : _redact(entry.value),
     };
+  }
   if (data is List) return data.map(_redact).toList();
   return data;
 }

@@ -25,8 +25,8 @@ class _GeoNutriaAppState extends State<GeoNutriaApp> {
         return MaterialApp.router(
           title: 'GeoNutria',
           debugShowCheckedModeBanner: false,
-          theme: AppTheme.light,
-          darkTheme: AppTheme.dark,
+          theme: AppTheme.light(settings.themeId),
+          darkTheme: AppTheme.dark(settings.themeId),
           themeMode: settings.themeMode,
           locale: settings.locale,
           routerConfig: _router,

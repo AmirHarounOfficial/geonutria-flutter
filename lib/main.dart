@@ -11,6 +11,7 @@ import 'core/settings/settings_cubit.dart';
 import 'core/storage/secure_session.dart';
 import 'features/auth/bloc/auth_cubit.dart';
 import 'features/auth/data/auth_repository.dart';
+import 'core/localization/web_t.dart';
 import 'core/logging/in_app_log_service.dart';
 import 'features/auth/data/google_auth_service.dart';
 
@@ -30,6 +31,7 @@ Future<void> main() async {
 
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    await WebT.load();
 
     // --- Composition root ---
     final session = SecureSession();
@@ -38,8 +40,8 @@ Future<void> main() async {
     final authRepo = AuthRepository(api, session);
     final googleAuth = GoogleAuthService();
 
-    final settingsCubit = SettingsCubit(session);
-    final authCubit = AuthCubit(authRepo, session);
+    final settingsCubit = SettingsCubit(session, api);
+    final authCubit = AuthCubit(authRepo, session, settingsCubit);
 
     // Render the UI immediately (the router shows the splash while auth status
     // is unknown). Bootstrap runs AFTER first paint so nothing — not even a

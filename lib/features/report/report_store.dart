@@ -99,17 +99,29 @@ class ReportStore extends ChangeNotifier {
   }
 
   Set<String> available(String lang) => _runs.keys
+      .where((key) => _runs[key]?['ok'] != false)
       .where((key) => _languages[key] == null || _languages[key] == lang)
       .toSet();
 
-  void record(String section, Map<String, dynamic> fields, {String? lang}) {
+  /// Everything collected so far (the web `reportData`), read-only.
+  Map<String, dynamic> get data => Map.unmodifiable(_data);
+
+  /// `module_runs` markers (`{ran, ok, ran_at, error}` per section).
+  Map<String, Map<String, dynamic>> get moduleRuns => Map.unmodifiable(_runs);
+
+  /// Web `commitModule(setReportData, id, fields, ok, error)`.
+  void commitModule(String section, Map<String, dynamic> fields, {bool ok = true, String? error, String? lang}) =>
+      record(section, fields, lang: lang, ok: ok, error: error);
+
+  void record(String section, Map<String, dynamic> fields, {String? lang, bool ok = true, String? error}) {
     if (_userId == null) return;
     _data.addAll(fields);
     if (lang != null) _languages[section] = lang;
     _runs[section] = {
       'ran': true,
-      'ok': true,
+      'ok': ok,
       'ran_at': DateTime.now().toUtc().toIso8601String(),
+      'error': error,
     };
     notifyListeners();
   }
@@ -226,7 +238,7 @@ class ReportStore extends ChangeNotifier {
         _data['accounting_ai_text'] = text;
         _languages['accounting'] = lang;
         notifyListeners();
-      case '/control/suggest-automation/stream':
+      case '/control/suggest-automation-stream':
         _data['control_ai_text'] = text;
         _languages['control'] = lang;
         notifyListeners();
@@ -281,7 +293,7 @@ class ReportStore extends ChangeNotifier {
         if (_data[key] is List)
           key: [
             for (final entry in (_data[key] as List).take(8))
-              {...entry as Map, 'name': entry['name_$lang']},
+              {...entry as Map, 'name': entry['name_$lang'] ?? entry['name']},
           ],
       'schema_version': 2,
       'user_id': userId,

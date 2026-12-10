@@ -1,0 +1,436 @@
+{
+ "en": {
+  "crops": {
+   "wheat": "Wheat",
+   "rice": "Rice",
+   "maize": "Maize",
+   "cotton": "Cotton",
+   "sugarcane": "Sugarcane",
+   "berseem": "Clover (Berseem)",
+   "citrus": "Citrus",
+   "tomatoes": "Tomatoes",
+   "potatoes": "Potatoes",
+   "sugarBeet": "Sugar Beet",
+   "strawberries": "Strawberries",
+   "pomegranates": "Pomegranates",
+   "dates": "Dates / Palm",
+   "onions": "Onions",
+   "beans": "Beans / Fava",
+   "grapes": "Grapes",
+   "mangoes": "Mangoes"
+  },
+  "varieties": {
+   "wheat": {
+    "giza171": "Giza 171",
+    "sids14": "Sids 14",
+    "misr3": "Misr 3",
+    "sakha95": "Sakha 95",
+    "giza168": "Giza 168",
+    "shandaweel1": "Shandaweel 1",
+    "beniSuef7": "Beni Suef 7",
+    "sids13": "Sids 13",
+    "misr2": "Misr 2",
+    "giza171_2": "Gemmiza 12"
+   },
+   "rice": {
+    "giza178": "Giza 178",
+    "giza177": "Giza 177",
+    "sakha101": "Sakha 101",
+    "sakha104": "Sakha 104",
+    "sakha108": "Sakha 108",
+    "giza179": "Giza 179",
+    "hybrid1": "Hybrid 1 Egyptian",
+    "sakha106": "Sakha 106",
+    "giza182": "Giza 182",
+    "yasmine": "Egyptian Yasmine"
+   },
+   "maize": {
+    "sc168": "SC 168 (Single Cross)",
+    "sc10": "SC 10",
+    "twc368": "TWC 368 (Three-Way)",
+    "sc122": "SC 122",
+    "sc131": "SC 131",
+    "sc162": "SC 162",
+    "twc310": "TWC 310",
+    "sc124": "SC 124",
+    "sc166": "SC 166",
+    "giza2": "Giza 2"
+   },
+   "cotton": {
+    "giza94": "Giza 94",
+    "giza96": "Giza 96",
+    "giza97": "Giza 97",
+    "giza95": "Giza 95",
+    "giza92": "Giza 92",
+    "giza90": "Giza 90",
+    "giza86": "Giza 86",
+    "giza88": "Giza 88",
+    "giza93": "Giza 93",
+    "giza80": "Giza 80"
+   },
+   "sugarcane": {
+    "gt5464": "GT 54/64",
+    "ph8013": "PH 80/13",
+    "c918": "C 9/18",
+    "g8437": "G 84/37",
+    "g9953": "G 99/53",
+    "g8447": "G 84/47",
+    "g200376": "G 2003/76",
+    "g200347": "G 2003/47",
+    "eg48": "EG 48",
+    "eg61": "EG 61"
+   },
+   "berseem": {
+    "helaly": "Helaly (Multi-cut)",
+    "meskawy": "Meskawy",
+    "saidy": "Saidy",
+    "serw1": "Serw 1",
+    "giza6": "Giza 6",
+    "sakha4": "Sakha 4",
+    "gemmiza1": "Gemmiza 1",
+    "fahl": "Fahl (Single-cut)",
+    "khadrawi": "Khadrawi",
+    "giza5": "Giza 5"
+   },
+   "citrus": {
+    "washingtonNavel": "Washington Navel",
+    "valencia": "Valencia",
+    "balady": "Balady (Lime)",
+    "mandarin": "Balady Mandarin",
+    "clementine": "Clementine",
+    "murcott": "Murcott",
+    "eureka": "Eureka Lemon",
+    "adalia": "Adalia Lemon",
+    "grapefruitMarsh": "Marsh Grapefruit",
+    "bloodOrange": "Blood Orange",
+    "fremont": "Fremont",
+    "starRuby": "Star Ruby"
+   },
+   "tomatoes": {
+    "superStrain": "Super Strain B",
+    "castleRock": "Castle Rock",
+    "gs12": "GS 12",
+    "claudia": "Claudia",
+    "carmen": "Carmen",
+    "alissa": "Alissa",
+    "jana": "Jana",
+    "codaRound": "Coda Round",
+    "flora": "Flora",
+    "niagara": "Niagara"
+   },
+   "potatoes": {
+    "spunta": "Spunta",
+    "diamant": "Diamant",
+    "hermes": "Hermes",
+    "cara": "Cara",
+    "desiree": "Desiree",
+    "lady_rosetta": "Lady Rosetta",
+    "nicola": "Nicola",
+    "burren": "Burren",
+    "valorA": "Valor",
+    "bellini": "Bellini"
+   },
+   "sugarBeet": {
+    "kawmira": "Kawmira",
+    "top": "Top",
+    "helios": "Helios",
+    "pleno": "Pleno",
+    "oscar_poly": "Oscar Poly",
+    "gloria": "Gloria",
+    "rasoul": "Rasoul",
+    "lp15": "LP-15",
+    "farida": "Farida",
+    "monte_bianco": "Monte Bianco"
+   },
+   "strawberries": {
+    "fortuna": "Fortuna",
+    "festival": "Festival",
+    "sensation": "Sensation",
+    "floridaBeauty": "Florida Beauty"
+   },
+   "pomegranates": {
+    "manfalouti": "Manfalouti",
+    "wonderful": "Wonderful",
+    "baladi": "Baladi"
+   },
+   "dates": {
+    "siwi": "Siwi",
+    "zaghloul": "Zaghloul",
+    "hayani": "Hayani",
+    "barhi": "Barhi",
+    "majhoul": "Majhoul"
+   },
+   "onions": {
+    "giza6White": "Giza 6 White",
+    "giza20Red": "Giza 20 Red",
+    "redAmposta": "Red Amposta"
+   },
+   "beans": {
+    "giza843": "Giza 843 Fava",
+    "giza716": "Giza 716 Fava",
+    "bronco": "Bronco Green Beans"
+   },
+   "grapes": {
+    "superiorSeedless": "Superior Seedless",
+    "flameSeedless": "Flame Seedless",
+    "thompson": "Thompson",
+    "crimson": "Crimson"
+   },
+   "mangoes": {
+    "keitt": "Keitt",
+    "kent": "Kent",
+    "owais": "Owais",
+    "zebda": "Zebda",
+    "alphons": "Alphons"
+   }
+  },
+  "locations": {
+   "upperEgypt": "Upper Egypt",
+   "lowerEgypt": "Lower Egypt (Delta)",
+   "canalZone": "Canal Zone",
+   "sinai": "Sinai",
+   "newValley": "New Valley & Oases"
+  },
+  "seasons": {
+   "winter": "Winter",
+   "spring": "Spring",
+   "summer": "Summer",
+   "autumn": "Autumn"
+  },
+  "irrigationTypes": {
+   "drip": "Drip Irrigation",
+   "sprinkler": "Sprinkler Irrigation",
+   "flood": "Surface / Flood Irrigation",
+   "pivot": "Center Pivot"
+  },
+  "soilTypes": {
+   "clay": "Clay Soil",
+   "sandy": "Sandy Soil",
+   "calcareous": "Calcareous Soil",
+   "saline": "Saline Soil",
+   "silty": "Silty Soil"
+  },
+  "analysisDepthOptions": {
+   "executive": "Quick Executive Summary",
+   "standard": "Standard Technical Plan",
+   "comprehensive": "Comprehensive In-Depth Audit"
+  }
+ },
+ "ar": {
+  "crops": {
+   "wheat": "قمح",
+   "rice": "أرز",
+   "maize": "ذرة",
+   "cotton": "قطن",
+   "sugarcane": "قصب السكر",
+   "berseem": "برسيم",
+   "citrus": "موالح",
+   "tomatoes": "طماطم",
+   "potatoes": "بطاطس",
+   "sugarBeet": "بنجر السكر",
+   "strawberries": "فراولة",
+   "pomegranates": "رمان",
+   "dates": "بلح ونخيل",
+   "onions": "بصل",
+   "beans": "فاصوليا وفول",
+   "grapes": "عنب",
+   "mangoes": "مانجو"
+  },
+  "varieties": {
+   "wheat": {
+    "giza171": "جيزة 171",
+    "sids14": "سدس 14",
+    "misr3": "مصر 3",
+    "sakha95": "سخا 95",
+    "giza168": "جيزة 168",
+    "shandaweel1": "شندويل 1",
+    "beniSuef7": "بني سويف 7",
+    "sids13": "سدس 13",
+    "misr2": "مصر 2",
+    "giza171_2": "جميزة 12"
+   },
+   "rice": {
+    "giza178": "جيزة 178",
+    "giza177": "جيزة 177",
+    "sakha101": "سخا 101",
+    "sakha104": "سخا 104",
+    "sakha108": "سخا 108",
+    "giza179": "جيزة 179",
+    "hybrid1": "هجين 1 مصري",
+    "sakha106": "سخا 106",
+    "giza182": "جيزة 182",
+    "yasmine": "ياسمين مصري"
+   },
+   "maize": {
+    "sc168": "هجين فردي 168",
+    "sc10": "هجين فردي 10",
+    "twc368": "هجين ثلاثي 368",
+    "sc122": "هجين فردي 122",
+    "sc131": "هجين فردي 131",
+    "sc162": "هجين فردي 162",
+    "twc310": "هجين ثلاثي 310",
+    "sc124": "هجين فردي 124",
+    "sc166": "هجين فردي 166",
+    "giza2": "جيزة 2"
+   },
+   "cotton": {
+    "giza94": "جيزة 94",
+    "giza96": "جيزة 96",
+    "giza97": "جيزة 97",
+    "giza95": "جيزة 95",
+    "giza92": "جيزة 92",
+    "giza90": "جيزة 90",
+    "giza86": "جيزة 86",
+    "giza88": "جيزة 88",
+    "giza93": "جيزة 93",
+    "giza80": "جيزة 80"
+   },
+   "sugarcane": {
+    "gt5464": "GT 54/64",
+    "ph8013": "PH 80/13",
+    "c918": "C 9/18",
+    "g8437": "G 84/37",
+    "g9953": "G 99/53",
+    "g8447": "G 84/47",
+    "g200376": "G 2003/76",
+    "g200347": "G 2003/47",
+    "eg48": "EG 48",
+    "eg61": "EG 61"
+   },
+   "berseem": {
+    "helaly": "حلالي (متعدد الحشات)",
+    "meskawy": "مسقاوي",
+    "saidy": "صعيدي",
+    "serw1": "سرو 1",
+    "giza6": "جيزة 6",
+    "sakha4": "سخا 4",
+    "gemmiza1": "جميزة 1",
+    "fahl": "فحل (حشة واحدة)",
+    "khadrawi": "خضراوي",
+    "giza5": "جيزة 5"
+   },
+   "citrus": {
+    "washingtonNavel": "واشنطن نافل",
+    "valencia": "فالنسيا",
+    "balady": "بلدي",
+    "mandarin": "يوسفي بلدي",
+    "clementine": "كلمنتينا",
+    "murcott": "موركوت",
+    "eureka": "يوريكا ليمون",
+    "adalia": "أضاليا ليمون",
+    "grapefruitMarsh": "جريب فروت مارش",
+    "bloodOrange": "برتقال دموي",
+    "fremont": "فريمونت",
+    "starRuby": "ستار روبي"
+   },
+   "tomatoes": {
+    "superStrain": "سوبر سترين ب",
+    "castleRock": "كاسل روك",
+    "gs12": "GS 12",
+    "claudia": "كلوديا",
+    "carmen": "كارمن",
+    "alissa": "أليسا",
+    "jana": "جنى",
+    "codaRound": "كودا راوند",
+    "flora": "فلورا",
+    "niagara": "نياجرا"
+   },
+   "potatoes": {
+    "spunta": "سبونتا",
+    "diamant": "ديامونت",
+    "hermes": "هيرمس",
+    "cara": "كارا",
+    "desiree": "ديزيريه",
+    "lady_rosetta": "ليدي روزيتا",
+    "nicola": "نيكولا",
+    "burren": "بورين",
+    "valorA": "فالور",
+    "bellini": "بيلليني"
+   },
+   "sugarBeet": {
+    "kawmira": "كاوميرا",
+    "top": "توب",
+    "helios": "هيليوس",
+    "pleno": "بلينو",
+    "oscar_poly": "أوسكار بولي",
+    "gloria": "جلوريا",
+    "rasoul": "رسول",
+    "lp15": "LP-15",
+    "farida": "فريدة",
+    "monte_bianco": "مونتي بيانكو"
+   },
+   "strawberries": {
+    "fortuna": "فورتونا",
+    "festival": "فيستفال",
+    "sensation": "سينسيشن",
+    "floridaBeauty": "فلوريدا بيوتي"
+   },
+   "pomegranates": {
+    "manfalouti": "منفلوطي",
+    "wonderful": "وندرفول",
+    "baladi": "بلدي"
+   },
+   "dates": {
+    "siwi": "سيوة",
+    "zaghloul": "زغلول",
+    "hayani": "حياني",
+    "barhi": "برحي",
+    "majhoul": "مجدول"
+   },
+   "onions": {
+    "giza6White": "جيزة 6 أبيض",
+    "giza20Red": "جيزة 20 أحمر",
+    "redAmposta": "أحمر أامبوستا"
+   },
+   "beans": {
+    "giza843": "فول جيزة 843",
+    "giza716": "فول جيزة 716",
+    "bronco": "فاصوليا برونكو"
+   },
+   "grapes": {
+    "superiorSeedless": "سوبريو",
+    "flameSeedless": "فليم",
+    "thompson": "طومسون",
+    "crimson": "كريمسون"
+   },
+   "mangoes": {
+    "keitt": "كيت",
+    "kent": "كينت",
+    "owais": "عويس",
+    "zebda": "زبدة",
+    "alphons": "الفونس"
+   }
+  },
+  "locations": {
+   "upperEgypt": "الصعيد",
+   "lowerEgypt": "الدلتا - وجه بحري",
+   "canalZone": "القناة",
+   "sinai": "سيناء",
+   "newValley": "الوادي الجديد والواحات"
+  },
+  "seasons": {
+   "winter": "الشتاء",
+   "spring": "الربيع",
+   "summer": "الصيف",
+   "autumn": "الخريف"
+  },
+  "irrigationTypes": {
+   "drip": "الري بالتنقيط",
+   "sprinkler": "الري بالرش",
+   "flood": "الري بالغمر",
+   "pivot": "الري المحوري"
+  },
+  "soilTypes": {
+   "clay": "تربة طينية",
+   "sandy": "تربة رملية",
+   "calcareous": "تربة جيرية",
+   "saline": "تربة ملحية",
+   "silty": "تربة طميية"
+  },
+  "analysisDepthOptions": {
+   "executive": "موجز تنفيذي سريع",
+   "standard": "خطة فنية قياسية",
+   "comprehensive": "تقرير تحليلي شامل وتفصيلي"
+  }
+ }
+}

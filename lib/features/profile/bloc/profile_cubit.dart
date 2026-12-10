@@ -1,16 +1,16 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:image_picker/image_picker.dart';
 
-import '../../../core/error/app_exception.dart';
+import '../../../core/context/farm_context.dart';
+import '../../../core/network/app_events.dart';
+import '../../../core/storage/secure_session.dart';
 import '../../auth/bloc/auth_cubit.dart';
-import '../../dashboard/bloc/history_cubit.dart' show LoadState;
 import '../data/profile_models.dart';
 import '../data/profile_repository.dart';
 
 class ProfileState extends Equatable {
   const ProfileState({
-    this.state = LoadState.initial,
+    this.loading = true,
     this.profile,
     this.team = const [],
     this.farms = const [],
@@ -18,12 +18,12 @@ class ProfileState extends Equatable {
     this.trees = const [],
     this.selectedFarm,
     this.selectedCrop,
-    this.mediaGallery = const [],
-    this.message,
-    this.error,
+    this.defaultFarmId,
+    this.mediaEntity,
+    this.media = const [],
   });
 
-  final LoadState state;
+  final bool loading;
   final UserProfile? profile;
   final List<TeamMember> team;
   final List<Farm> farms;
@@ -31,311 +31,266 @@ class ProfileState extends Equatable {
   final List<TreeItem> trees;
   final Farm? selectedFarm;
   final Crop? selectedCrop;
-  final List<AssetMedia> mediaGallery;
-  final String? message;
-  final String? error;
+  final int? defaultFarmId;
+  final MediaEntity? mediaEntity;
+  final List<AssetMedia> media;
 
   ProfileState copyWith({
-    LoadState? state,
+    bool? loading,
     UserProfile? profile,
     List<TeamMember>? team,
     List<Farm>? farms,
     List<Crop>? crops,
     List<TreeItem>? trees,
     Farm? selectedFarm,
-    bool clearSelectedFarm = false,
+    bool clearFarm = false,
     Crop? selectedCrop,
-    bool clearSelectedCrop = false,
-    List<AssetMedia>? mediaGallery,
-    String? message,
-    String? error,
+    bool clearCrop = false,
+    int? defaultFarmId,
+    MediaEntity? mediaEntity,
+    bool clearMedia = false,
+    List<AssetMedia>? media,
   }) => ProfileState(
-    state: state ?? this.state,
+    loading: loading ?? this.loading,
     profile: profile ?? this.profile,
     team: team ?? this.team,
     farms: farms ?? this.farms,
     crops: crops ?? this.crops,
     trees: trees ?? this.trees,
-    selectedFarm: clearSelectedFarm
-        ? null
-        : (selectedFarm ?? this.selectedFarm),
-    selectedCrop: clearSelectedCrop
-        ? null
-        : (selectedCrop ?? this.selectedCrop),
-    mediaGallery: mediaGallery ?? this.mediaGallery,
-    message: message,
-    error: error,
+    selectedFarm: clearFarm ? null : (selectedFarm ?? this.selectedFarm),
+    selectedCrop: clearCrop ? null : (selectedCrop ?? this.selectedCrop),
+    defaultFarmId: defaultFarmId ?? this.defaultFarmId,
+    mediaEntity: clearMedia ? null : (mediaEntity ?? this.mediaEntity),
+    media: media ?? this.media,
   );
 
   @override
   List<Object?> get props => [
-    state,
-    profile,
-    team,
-    farms,
-    crops,
-    trees,
-    selectedFarm,
-    selectedCrop,
-    mediaGallery,
-    message,
-    error,
+    loading, profile, team, farms, crops, trees, selectedFarm, selectedCrop,
+    defaultFarmId, mediaEntity, media,
   ];
 }
 
+/// State and actions of the web `ProfileView.js`. Mutating calls throw the
+/// API error so the UI can show it (the web's notices / `alert`).
 class ProfileCubit extends Cubit<ProfileState> {
-  ProfileCubit(this._repo, this._auth) : super(const ProfileState());
+  ProfileCubit(
+    this._repo,
+    this._auth, {
+    SecureSession? session,
+    FarmContextCubit? farmContext,
+  }) : _session = session,
+       _farmContext = farmContext,
+       super(const ProfileState());
 
   final ProfileRepository _repo;
   final AuthCubit _auth;
+  final SecureSession? _session;
+  final FarmContextCubit? _farmContext;
 
-  int _resolveUserId() {
-    final authUid = _auth.state.userId;
-    if (authUid != null && authUid > 0) return authUid;
-    final repoUid = _repo.currentUserId;
-    if (repoUid != null && repoUid > 0) return repoUid;
-    return 0;
+  void _emit(ProfileState s) {
+    if (!isClosed) emit(s);
   }
 
+  /// On mount: profile + team, farms, `/context/me`.
   Future<void> load() async {
-    final uid = _resolveUserId();
-    if (uid <= 0) {
-      emit(
-        state.copyWith(
-          state: LoadState.error,
-          error: 'Session expired. Please login again.',
-        ),
-      );
-      return;
-    }
+    await Future.wait([
+      fetchProfileData(),
+      fetchFarms(),
+      _repo
+          .getDefaultFarmId()
+          .then((id) => _emit(state.copyWith(defaultFarmId: id)))
+          .catchError((_) {}),
+    ]);
+  }
 
-    emit(state.copyWith(state: LoadState.loading, error: null));
+  /// `fetchProfileData` (shows the loading view, like the web).
+  Future<void> fetchProfileData({bool showLoading = true}) async {
+    if (showLoading) _emit(state.copyWith(loading: true));
     try {
-      final profile = await _repo.getProfile(uid);
-      final team = await _repo.getTeam(uid);
-      final farms = await _repo.getFarms(uid);
-
-      emit(
-        state.copyWith(
-          state: LoadState.loaded,
-          profile: profile,
-          team: team,
-          farms: farms,
-        ),
-      );
-    } on AppException catch (e) {
-      emit(state.copyWith(state: LoadState.error, error: e.message));
-    } catch (e) {
-      emit(
-        state.copyWith(
-          state: LoadState.error,
-          error: 'Failed to load profile: $e',
-        ),
-      );
+      final results = await Future.wait<dynamic>([
+        _repo.getProfile(),
+        _repo.getTeam(),
+      ]);
+      _emit(state.copyWith(
+        profile: results[0] as UserProfile,
+        team: results[1] as List<TeamMember>,
+      ));
+    } catch (_) {
+      // web: console.error only.
+    } finally {
+      _emit(state.copyWith(loading: false));
     }
   }
 
-  Future<void> updateProfile({
-    String? name,
-    String? mobile,
-    int? age,
-    String? sex,
-  }) async {
-    final uid = _resolveUserId();
-    if (uid <= 0) return;
+  Future<void> fetchFarms() async {
     try {
-      await _repo.updateProfile(
-        uid,
-        name: name,
-        mobile: mobile,
-        age: age,
-        sex: sex,
-      );
-      emit(state.copyWith(message: 'Profile updated successfully ✅'));
-      await load();
-    } on AppException catch (e) {
-      emit(state.copyWith(error: e.message));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to update profile: $e'));
+      final farms = await _repo.getFarms();
+      _emit(state.copyWith(farms: farms));
+    } catch (_) {}
+  }
+
+  // ── Profile ──────────────────────────────────────────────────────────────
+
+  /// `PUT /profile/update` with the web body.
+  Future<void> saveProfile(Map<String, dynamic> body) async {
+    final updated = await _repo.updateProfile(body);
+    if (updated != null) {
+      _emit(state.copyWith(profile: updated));
+      AppEvents.emit(ProfileUpdated(name: updated.name, picture: updated.picture ?? ''));
+      _auth.updateIdentity(name: updated.name, picture: updated.picture ?? '');
     }
   }
 
-  Future<bool> changePassword({
-    String? oldPassword,
-    required String newPassword,
-  }) async {
-    final uid = _resolveUserId();
-    if (uid <= 0) {
-      emit(state.copyWith(error: 'Session expired. Please login again.'));
-      return false;
-    }
-    emit(state.copyWith());
-    try {
-      await _repo.changePassword(
-        uid,
-        oldPassword: oldPassword,
-        newPassword: newPassword,
-      );
-      if (isClosed) return true;
-      emit(state.copyWith(message: 'Password updated successfully ✅'));
-      return true;
-    } on AppException catch (e) {
-      if (isClosed) return false;
-      emit(state.copyWith(error: e.message));
-    } catch (e) {
-      if (isClosed) return false;
-      emit(state.copyWith(error: 'Password update failed: $e'));
-    }
-    return false;
+  /// `POST /profile/password`; `old_password` only when the account has one.
+  Future<void> changePassword({String oldPassword = '', required String newPassword}) async {
+    final hasPassword = state.profile?.hasPassword ?? false;
+    final body = hasPassword
+        ? {'old_password': oldPassword, 'new_password': newPassword}
+        : {'new_password': newPassword};
+    final token = await _repo.changePassword(body);
+    // Changing the password signs out other sessions; this one gets a fresh token.
+    if (token != null) await _session?.updateToken(token);
+    final p = state.profile ?? const UserProfile();
+    _emit(state.copyWith(profile: p.copyWith(hasPassword: true)));
+    _auth.updateIdentity(hasPassword: true);
   }
 
-  Future<void> uploadPicture(XFile file) async {
-    final uid = _resolveUserId();
-    if (uid <= 0) return;
-    try {
-      await _repo.uploadPicture(uid, file);
-      emit(state.copyWith(message: 'Profile picture updated ✅'));
-      await load();
-    } on AppException catch (e) {
-      emit(state.copyWith(error: e.message));
-    } catch (e) {
-      emit(state.copyWith(error: 'Picture upload failed: $e'));
-    }
+  Future<void> uploadPhoto(UploadImage image) async {
+    final picture = await _repo.uploadPicture(image);
+    final p = state.profile ?? const UserProfile();
+    _emit(state.copyWith(profile: p.copyWith(picture: picture, clearPicture: picture == null)));
+    AppEvents.emit(ProfileUpdated(picture: picture ?? ''));
+    _auth.updateIdentity(picture: picture ?? '');
   }
 
-  Future<void> addTeamMember(String email, {int? sharedCredits}) async {
-    final uid = _resolveUserId();
-    if (uid <= 0) return;
-    try {
-      await _repo.addTeamMember(
-        uid,
-        memberEmail: email,
-        sharedCredits: sharedCredits,
-      );
-      emit(state.copyWith(message: 'Team member added ✅'));
-      await load();
-    } on AppException catch (e) {
-      emit(state.copyWith(error: e.message));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to add team member: $e'));
-    }
+  Future<void> removePhoto() async {
+    await _repo.deletePicture();
+    clearPicture();
+    // '' = removed (AuthState.copyWith ignores null).
+    AppEvents.emit(const ProfileUpdated(picture: ''));
+    _auth.updateIdentity(picture: '');
+  }
+
+  /// The image failed to load (web `onError` → initials).
+  void clearPicture() {
+    final p = state.profile;
+    if (p != null) _emit(state.copyWith(profile: p.copyWith(clearPicture: true)));
+  }
+
+  Future<void> addTeamMember(String email, int? sharedCredits) async {
+    await _repo.addTeamMember(email, sharedCredits);
+    await fetchProfileData(showLoading: false);
   }
 
   Future<void> removeTeamMember(int memberId) async {
-    final uid = _resolveUserId();
-    if (uid <= 0) return;
-    try {
-      await _repo.removeTeamMember(uid, memberId);
-      emit(state.copyWith(message: 'Team member removed ✅'));
-      await load();
-    } on AppException catch (e) {
-      emit(state.copyWith(error: e.message));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to remove team member: $e'));
-    }
+    await _repo.removeTeamMember(memberId);
+    await fetchProfileData(showLoading: false);
   }
 
-  // --- Asset Operations ---
+  // ── Assets ───────────────────────────────────────────────────────────────
+
   Future<void> selectFarm(Farm farm) async {
-    emit(
-      state.copyWith(
-        selectedFarm: farm,
-        clearSelectedCrop: true,
-        crops: const [],
-        trees: const [],
-      ),
-    );
-    try {
-      final crops = await _repo.getCrops(farm.id);
-      emit(state.copyWith(crops: crops));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to fetch crops: $e'));
-    }
+    _emit(state.copyWith(selectedFarm: farm, clearCrop: true, crops: const [], trees: const []));
+    await _fetchCrops(farm.id);
   }
 
   Future<void> selectCrop(Crop crop) async {
-    emit(state.copyWith(selectedCrop: crop, trees: const []));
-    try {
-      final trees = await _repo.getTrees(crop.id);
-      emit(state.copyWith(trees: trees));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to fetch trees: $e'));
-    }
+    _emit(state.copyWith(selectedCrop: crop, trees: const []));
+    await _fetchTrees(crop.id);
   }
 
-  Future<void> fetchMedia(String entityType, int entityId) async {
+  Future<void> _fetchCrops(int farmId) async {
     try {
-      final media = await _repo.getMedia(entityType, entityId);
-      emit(state.copyWith(mediaGallery: media));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to fetch media: $e'));
-    }
-  }
-
-  Future<void> createFarm(Map<String, dynamic> farmData) async {
-    final uid = _resolveUserId();
-    if (uid <= 0) return;
-    try {
-      await _repo.createFarm(uid, farmData);
-      emit(state.copyWith(message: 'Farm created successfully ✅'));
-      final farms = await _repo.getFarms(uid);
-      emit(state.copyWith(farms: farms));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to create farm: $e'));
-    }
-  }
-
-  Future<void> createCrop(Map<String, dynamic> cropData) async {
-    final farmId = state.selectedFarm?.id;
-    if (farmId == null) return;
-    try {
-      await _repo.createCrop({...cropData, 'farm_id': farmId});
-      emit(state.copyWith(message: 'Crop created successfully ✅'));
       final crops = await _repo.getCrops(farmId);
-      emit(state.copyWith(crops: crops));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to create crop: $e'));
-    }
+      if (state.selectedFarm?.id == farmId) _emit(state.copyWith(crops: crops));
+    } catch (_) {}
   }
 
-  Future<void> createTree(Map<String, dynamic> treeData) async {
-    final cropId = state.selectedCrop?.id;
-    if (cropId == null) return;
+  Future<void> _fetchTrees(int cropId) async {
     try {
-      await _repo.createTree({...treeData, 'crop_id': cropId});
-      emit(state.copyWith(message: 'Tree created successfully ✅'));
       final trees = await _repo.getTrees(cropId);
-      emit(state.copyWith(trees: trees));
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to create tree: $e'));
+      if (state.selectedCrop?.id == cropId) _emit(state.copyWith(trees: trees));
+    } catch (_) {}
+  }
+
+  Future<void> openMedia(String type, int id) async {
+    final entity = MediaEntity(type, id);
+    _emit(state.copyWith(mediaEntity: entity, media: const []));
+    await _fetchMedia(entity);
+  }
+
+  void closeMedia() => _emit(state.copyWith(clearMedia: true, media: const []));
+
+  Future<void> _fetchMedia(MediaEntity entity) async {
+    try {
+      final media = await _repo.getMedia(entity.type, entity.id);
+      if (state.mediaEntity == entity) _emit(state.copyWith(media: media));
+    } catch (_) {}
+  }
+
+  Future<void> uploadMedia(List<UploadImage> files) async {
+    final entity = state.mediaEntity;
+    if (files.isEmpty || entity == null) return;
+    await _repo.uploadMedia(entity.type, entity.id, files);
+    await _fetchMedia(entity);
+  }
+
+  Future<void> createFarm(Map<String, dynamic> body) async {
+    await _repo.createFarm(body);
+    await fetchFarms();
+    AppEvents.emit(const FarmsChanged());
+  }
+
+  Future<void> createCrop(Map<String, dynamic> body) async {
+    final farm = state.selectedFarm;
+    if (farm == null) return;
+    await _repo.createCrop({'farm_id': farm.id, ...body});
+    await _fetchCrops(farm.id);
+  }
+
+  Future<void> createTree(Map<String, dynamic> body) async {
+    final crop = state.selectedCrop;
+    if (crop == null) return;
+    await _repo.createTree({'crop_id': crop.id, ...body});
+    await _fetchTrees(crop.id);
+  }
+
+  /// `type` is `Farm`, `Crop` or `Tree`.
+  Future<void> deleteEntity(String type, int id) async {
+    await _repo.deleteEntity(type, id);
+    if (type == 'Farm') {
+      _emit(state.copyWith(clearFarm: true, clearCrop: true, crops: const [], trees: const []));
+      await fetchFarms();
+      AppEvents.emit(const FarmsChanged());
+    } else if (type == 'Crop') {
+      _emit(state.copyWith(clearCrop: true, trees: const []));
+      final farm = state.selectedFarm;
+      if (farm != null) await _fetchCrops(farm.id);
+    } else {
+      final crop = state.selectedCrop;
+      if (crop != null) await _fetchTrees(crop.id);
     }
   }
 
-  Future<void> deleteEntity(String type, int id) async {
-    try {
-      await _repo.deleteEntity(type, id);
-      emit(state.copyWith(message: '$type deleted ✅'));
-      final uid = _resolveUserId();
-      if (type == 'Farm') {
-        emit(state.copyWith(clearSelectedFarm: true, clearSelectedCrop: true));
-        if (uid > 0) {
-          final farms = await _repo.getFarms(uid);
-          emit(state.copyWith(farms: farms));
-        }
-      } else if (type == 'Crop') {
-        emit(state.copyWith(clearSelectedCrop: true));
-        if (state.selectedFarm != null) {
-          final crops = await _repo.getCrops(state.selectedFarm!.id);
-          emit(state.copyWith(crops: crops));
-        }
-      } else if (type == 'Tree') {
-        if (state.selectedCrop != null) {
-          final trees = await _repo.getTrees(state.selectedCrop!.id);
-          emit(state.copyWith(trees: trees));
-        }
-      }
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to delete $type: $e'));
+  Future<void> saveFarmContext(int farmId, Map<String, dynamic> draft) async {
+    final ctx = await _repo.saveFarmContext(farmId, draft);
+    _emit(state.copyWith(
+      farms: [for (final f in state.farms) f.id == farmId ? f.withContext(ctx) : f],
+    ));
+    AppEvents.emit(const ContextChanged(source: 'profile'));
+  }
+
+  /// "Make default" (star).
+  Future<void> makeDefaultFarm(int farmId) async {
+    final fc = _farmContext;
+    if (fc != null && !fc.isClosed) {
+      await fc.setDefaultFarm(farmId);
+    } else {
+      await _repo.setDefaultFarm(farmId);
+      AppEvents.emit(const ContextChanged(source: 'profile'));
     }
+    _emit(state.copyWith(defaultFarmId: farmId));
+    _auth.updateIdentity(defaultFarmId: farmId);
   }
 }

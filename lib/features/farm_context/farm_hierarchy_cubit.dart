@@ -3,7 +3,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../core/network/api_client.dart';
 import '../auth/bloc/auth_cubit.dart';
-import '../deep_analysis/data/analysis_context.dart';
 
 class FarmItem extends Equatable {
   const FarmItem({required this.id, required this.name});
@@ -140,7 +139,6 @@ class FarmHierarchyCubit extends Cubit<FarmHierarchyState> {
 
   final ApiClient _api;
   final AuthCubit _auth;
-  final AnalysisContextStore _contextStore = AnalysisContextStore();
 
   Future<void> loadHierarchy() async {
     final uid = _auth.state.userId ?? _api.userId;
@@ -177,37 +175,14 @@ class FarmHierarchyCubit extends Cubit<FarmHierarchyState> {
     emit(
       state.copyWith(selectedFarmId: farmId, clearCrop: true, clearTree: true),
     );
-    _syncWithContextStore();
   }
 
   void selectCrop(int? cropId) {
     emit(state.copyWith(selectedCropId: cropId, clearTree: true));
-    _syncWithContextStore();
   }
 
   void selectTree(int? treeId) {
     emit(state.copyWith(selectedTreeId: treeId));
-    _syncWithContextStore();
-  }
-
-  Future<void> _syncWithContextStore() async {
-    final currentCtx = await _contextStore.read();
-    FarmItem? farm;
-    if (state.selectedFarmId != null) {
-      for (final f in state.farms) {
-        if (f.id == state.selectedFarmId) {
-          farm = f;
-          break;
-        }
-      }
-    }
-    CropItem? crop = state.selectedCropObj;
-
-    final updated = currentCtx.copyWith(
-      location: farm != null ? farm.name : currentCtx.location,
-      cropType: crop != null ? crop.name : currentCtx.cropType,
-    );
-    await _contextStore.write(updated);
   }
 }
 

@@ -1,132 +1,116 @@
+import 'package:dio/dio.dart';
+
 import '../../../core/network/api_client.dart';
 import 'iot_models.dart';
+import 'sensor_defs.dart';
 
-/// Wraps the IoT endpoints (all at root). Auth is via the `user_id` query param,
-/// injected through [ApiClient.authQuery].
+/// IoT endpoints used by the dashboard (web `IoTView.js`), plus the two
+/// external look-ups (Open-Meteo, Nominatim).
 class IotRepository {
   IotRepository(this._api);
 
   final ApiClient _api;
 
-  /// `GET /devices?user_id=`. Returns the devices the user can access.
+  ApiClient get api => _api;
+
+  /// External calls are capped at 6 s (web `fetchJson(url, 6000)`).
+  static final Dio _external = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 6),
+      sendTimeout: const Duration(seconds: 6),
+      headers: {'User-Agent': 'GeoNutria-Mobile'},
+    ),
+  );
+
+  /// `GET /devices?user_id=`.
   Future<List<Device>> getDevices() async {
     final data = await _api.get('/devices', query: _api.authQuery());
     if (data is List) {
-      return data
-          .whereType<Map>()
-          .map((e) => Device.fromJson(e.cast<String, dynamic>()))
-          .toList();
+      return [
+        for (final e in data.whereType<Map>()) Device.fromJson(Map<String, dynamic>.from(e)),
+      ];
     }
-    // Backend returns {status:error,...} on failure.
-    return [];
+    return const [];
   }
 
-  /// `GET /iot-status?user_id=&device_id=` (costs 5 credits).
-  Future<IotStatus> getStatus(int deviceId) async {
-    _api.reports.useUser(_api.userId);
-    _api.reports.selectDevice(deviceId);
-    final data = await _api.get(
-      '/iot-status',
-      query: _api.authQuery({'device_id': deviceId}),
-    );
-    return IotStatus.fromJson((data as Map).cast<String, dynamic>());
+  /// `GET /iot-status?user_id=&device_id=`.
+  Future<IotSnapshot> getStatus(int deviceId) async {
+    final data = await _api.get('/iot-status', query: _api.authQuery({'device_id': deviceId}));
+    return IotSnapshot.fromJson(Map<String, dynamic>.from(data as Map));
   }
 
-  /// `GET /iot/refresh/{id}?user_id=` (costs 1 credit). Forces a sync + weather
-  /// enrichment and returns the freshest sensor values.
-  Future<Map<String, double>> refresh(int deviceId) async {
-    final data = await _api.get(
-      '/iot/refresh/$deviceId',
-      query: _api.authQuery(),
-    );
-    final map = (data as Map).cast<String, dynamic>();
-    final sensors = map['data'];
-    if (sensors is Map) {
-      final out = <String, double>{};
-      sensors.forEach((k, v) {
-        final d = v is num ? v.toDouble() : double.tryParse('$v');
-        if (d != null) out['$k'] = d;
-      });
-      return out;
-    }
-    return {};
+  /// `GET /iot/live/{id}`: free snapshot used by the 10 s poll.
+  Future<Map<String, dynamic>?> getLive(int deviceId) async {
+    final data = await _api.get('/iot/live/$deviceId');
+    return data is Map ? Map<String, dynamic>.from(data) : null;
   }
 
-  /// `GET /iot-history/{id}?user_id=&limit=&interval=` (costs 5 credits).
-  Future<List<HistoryPoint>> getHistory(
-    int deviceId, {
-    int limit = 50,
-    String interval = 'Live',
-  }) async {
+  /// `GET /iot/refresh/{id}` ("Sync now").
+  Future<void> refresh(int deviceId) => _api.get('/iot/refresh/$deviceId');
+
+  /// `GET /iot-history/{id}?limit=&interval=`, returned oldest → newest with
+  /// `ec / 1000` rounded to 2 decimals (web `processedData`). Null when the
+  /// response is not `{status: 'success', data}`.
+  Future<List<HistoryRow>?> getHistory(int deviceId, {required String interval}) async {
+    final limit = interval == 'Hours' ? 48 : 50;
     final data = await _api.get(
       '/iot-history/$deviceId',
       query: _api.authQuery({'limit': limit, 'interval': interval}),
     );
-    final map = (data as Map).cast<String, dynamic>();
-    final list = map['data'];
-    if (list is List) {
-      // Backend returns DESC; reverse to chronological for charts.
-      return list
-          .whereType<Map>()
-          .map((e) => HistoryPoint.fromJson(e.cast<String, dynamic>()))
-          .toList()
-          .reversed
-          .toList();
-    }
-    return [];
+    if (data is! Map || data['status'] != 'success' || data['data'] is! List) return null;
+    final rows = (data['data'] as List).whereType<Map>().toList().reversed;
+    return [
+      for (final r in rows)
+        HistoryRow(
+          timestamp: '${r['timestamp'] ?? ''}',
+          values: {
+            for (final s in allSensors)
+              s.historyKey: () {
+                final v = toD(r[s.historyKey]);
+                if (v == null || s.divideBy == null) return v;
+                return round2(v / s.divideBy!);
+              }(),
+          },
+        ),
+    ];
   }
 
-  /// `POST /manual-diagnosis` (costs 5 credits).
-  Future<Diagnosis> manualDiagnosis({
-    required int userId,
-    required double moisture,
-    required double ambientTemp,
-    required double soilTemp,
-    required double humidity,
-    required double ph,
-    required double nitrogen,
-    required double phosphorus,
-    required double potassium,
-    required double ec,
-  }) async {
-    final data = await _api.post(
-      '/manual-diagnosis',
-      body: {
-        'user_id': userId,
-        'moisture': moisture,
-        'ambient_temp': ambientTemp,
-        'soil_temp': soilTemp,
-        'humidity': humidity,
-        'ph': ph,
-        'nitrogen': nitrogen,
-        'phosphorus': phosphorus,
-        'potassium': potassium,
-        'ec': ec,
-      },
-    );
-    final map = (data as Map).cast<String, dynamic>();
-    return Diagnosis.fromJson(
-      (map['ai_diagnosis'] as Map?)?.cast<String, dynamic>() ?? const {},
-    );
+  /// `POST /manual-diagnosis` → `ai_diagnosis`.
+  Future<Diagnosis> manualDiagnosis(Map<String, dynamic> body) async {
+    final data = await _api.post('/manual-diagnosis', body: body);
+    final map = data is Map ? data : const {};
+    return Diagnosis.fromJson(map['ai_diagnosis'] is Map ? Map<String, dynamic>.from(map['ai_diagnosis'] as Map) : null);
   }
 
-  /// `GET /weather-charts/{id}?interval=Days|Weeks|Months&user_id=`.
-  Future<List<WeatherPoint>> getWeatherCharts(
-    int deviceId, {
-    String interval = 'Days',
-  }) async {
-    final data = await _api.get(
-      '/weather-charts/$deviceId',
-      query: _api.authQuery({'interval': interval}),
-    );
-    final map = (data as Map).cast<String, dynamic>();
-    final list = map['data'];
-    if (list is List) {
-      return list
-          .whereType<Map>()
-          .map((e) => WeatherPoint.fromJson(e.cast<String, dynamic>()))
-          .toList();
+  /// `GET /weather-charts/{id}?interval=`. Null when the server did not
+  /// answer `{status: 'success', data: [...]}`.
+  Future<List<WeatherPoint>?> getWeatherCharts(int deviceId, {required String interval}) async {
+    final data = await _api.get('/weather-charts/$deviceId', query: _api.authQuery({'interval': interval}));
+    if (data is! Map || data['status'] != 'success' || data['data'] is! List) return null;
+    return [
+      for (final e in (data['data'] as List).whereType<Map>()) WeatherPoint.fromJson(Map<String, dynamic>.from(e)),
+    ];
+  }
+
+  /// Open-Meteo `current` block; null on any failure.
+  Future<Map<String, dynamic>?> openMeteoCurrent(double lat, double lon) => _json(
+    'https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon'
+    '&current=temperature_2m,relative_humidity_2m,precipitation,rain,cloud_cover,wind_speed_10m,shortwave_radiation',
+  );
+
+  /// Nominatim reverse geocode; null on any failure.
+  Future<Map<String, dynamic>?> reverseGeocode(double lat, double lon, {required bool arabic}) => _json(
+    'https://nominatim.openstreetmap.org/reverse?format=json&accept-language=${arabic ? 'ar' : 'en'}&lat=$lat&lon=$lon',
+  );
+
+  Future<Map<String, dynamic>?> _json(String url) async {
+    try {
+      final res = await _external.get<dynamic>(url);
+      final d = res.data;
+      return d is Map ? Map<String, dynamic>.from(d) : null;
+    } catch (_) {
+      return null;
     }
-    return [];
   }
 }

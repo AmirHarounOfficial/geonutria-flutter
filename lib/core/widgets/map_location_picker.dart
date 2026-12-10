@@ -4,6 +4,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../localization/app_localizations.dart';
+import '../localization/web_t.dart';
 import 'app_map.dart';
 
 /// A form-style field that shows the chosen coordinates and opens a full-screen
@@ -42,13 +43,13 @@ class MapLocationPicker extends StatelessWidget {
       },
       child: InputDecorator(
         decoration: InputDecoration(
-          labelText: label ?? 'Location',
+          labelText: label ?? context.l('Location', 'الموقع'),
           prefixIcon: Icon(Icons.map_outlined),
         ),
         child: Text(
           hasValue
               ? '${latitude!.toStringAsFixed(5)}, ${longitude!.toStringAsFixed(5)}'
-              : 'Tap to set on map',
+              : context.l('Tap to set on map', 'اضغط لتحديد الموقع على الخريطة'),
         ),
       ),
     );

@@ -1,33 +1,25 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:latlong2/latlong.dart';
 
-import '../../../core/localization/app_localizations.dart';
+import '../../../core/config/app_themes.dart';
+import '../../../core/context/farm_context.dart';
+import '../../../core/localization/web_t.dart';
 import '../../../core/network/api_client.dart';
-import '../../../core/widgets/app_map.dart';
-import '../../../core/widgets/status_views.dart';
-import '../../auth/bloc/auth_cubit.dart';
-import '../bloc/dashboard_cubit.dart';
-import '../bloc/history_cubit.dart';
-import '../bloc/manual_diagnosis_cubit.dart';
-import '../bloc/weather_cubit.dart';
+import '../../../core/storage/secure_session.dart';
+import '../../../core/widgets/diagnostics_panel.dart';
+import '../../../core/widgets/global_context_bar.dart';
+import '../bloc/iot_cubit.dart';
 import '../data/iot_models.dart';
 import '../data/iot_repository.dart';
-import 'sensor_meta.dart';
-import 'widgets/diagnosis_card.dart';
+import '../data/sensor_defs.dart';
 import 'widgets/history_chart.dart';
-import '../../control/ui/widgets/actuators_card.dart';
-import '../../control/ui/widgets/schedules_card.dart';
-import '../../deep_analysis/bloc/deep_analysis_cubit.dart';
-import '../../deep_analysis/data/analysis_context.dart';
-import '../../deep_analysis/data/deep_analysis_repository.dart';
-import '../../deep_analysis/ui/widgets/deep_analysis_card.dart';
-import 'widgets/manual_entry_form.dart';
+import 'widgets/iot_map.dart';
+import 'widgets/macro_weather_chart.dart';
 import 'widgets/sensor_card.dart';
-import 'widgets/weather_chart.dart';
 
-/// The IoT monitoring dashboard: device selector + Live / History / Weather /
-/// Manual tabs.
+/// IoT dashboard tab: port of web `views/IoTView.js`.
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
 
@@ -35,165 +27,581 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
+class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingObserver {
   late final IotRepository _repo;
-  late final DashboardCubit _dashboardCubit;
-  late final HistoryCubit _historyCubit;
-  late final WeatherCubit _weatherCubit;
-  late final ManualDiagnosisCubit _manualDiagnosisCubit;
-  late final DeepAnalysisCubit _deepAnalysisCubit;
+  late final IotCubit _cubit;
+  Timer? _poll;
+  bool _started = false;
+  bool _shown = true;
+  bool _appResumed = true;
 
   @override
   void initState() {
     super.initState();
     _repo = IotRepository(context.read<ApiClient>());
-    final auth = context.read<AuthCubit>();
-    _dashboardCubit = DashboardCubit(_repo, auth)..loadDevices();
-    _historyCubit = HistoryCubit(_repo, auth);
-    _weatherCubit = WeatherCubit(_repo);
-    _manualDiagnosisCubit = ManualDiagnosisCubit(_repo, auth);
-    _deepAnalysisCubit = DeepAnalysisCubit(
-      DeepAnalysisRepository(context.read<ApiClient>()),
-      AnalysisContextStore(),
-    )..loadContext();
+    _cubit = IotCubit(_repo, context.read<SecureSession>());
+    WidgetsBinding.instance.addObserver(this);
+    // Live readings: a free snapshot every 10 s, only while this screen is
+    // shown, the app is in the foreground, mode is live and a device is
+    // selected (web IoTView L399-422).
+    _poll = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!mounted || !_shown || !_appResumed) return;
+      if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      _cubit.pollLive();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appResumed = state == AppLifecycleState.resumed;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Hidden tabs of the shell's IndexedStack report not visible / tickers off.
+    _shown = TickerMode.valuesOf(context).enabled && Visibility.of(context);
+    final lang = context.isArabic ? 'ar' : 'en';
+    if (!_started) {
+      _started = true;
+      _cubit.lang = lang;
+      _cubit.loadDevices();
+    } else {
+      _cubit.setLang(lang);
+    }
   }
 
   @override
   void dispose() {
-    _dashboardCubit.close();
-    _historyCubit.close();
-    _weatherCubit.close();
-    _manualDiagnosisCubit.close();
-    _deepAnalysisCubit.close();
+    _poll?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _cubit.close();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return MultiBlocProvider(
-      providers: [
-        BlocProvider.value(value: _dashboardCubit),
-        BlocProvider.value(value: _historyCubit),
-        BlocProvider.value(value: _weatherCubit),
-        BlocProvider.value(value: _manualDiagnosisCubit),
-        // Held at the dashboard rather than inside the card so a report
-        // survives the sheet being dismissed and the tab being switched.
-        BlocProvider.value(value: _deepAnalysisCubit),
-      ],
-      child: const _DashboardView(),
-    );
-  }
-}
-
-class _DashboardView extends StatelessWidget {
-  const _DashboardView();
-
-  @override
-  Widget build(BuildContext context) {
-    return BlocBuilder<DashboardCubit, DashboardState>(
-      builder: (context, state) {
-        if (state.status == DashStatus.loadingDevices ||
-            state.status == DashStatus.initial) {
-          return LoadingView();
-        }
-        if (state.status == DashStatus.error) {
-          return ErrorView(
-            message: state.error ?? context.tr('error_generic'),
-            onRetry: () => context.read<DashboardCubit>().loadDevices(),
-          );
-        }
-        if (state.devices.isEmpty) {
-          return EmptyView(
-            message: context.tr('no_devices'),
-            icon: Icons.sensors_off,
-          );
-        }
-        return DefaultTabController(
-          length: 4,
-          child: Column(
-            children: [
-              _DeviceSelector(state: state),
-              TabBar(
-                isScrollable: true,
-                tabAlignment: TabAlignment.start,
-                tabs: [
-                  Tab(text: context.tr('tab_live')),
-                  Tab(text: context.tr('tab_history')),
-                  Tab(text: context.tr('tab_weather')),
-                  Tab(text: context.tr('tab_manual')),
+    return BlocProvider.value(
+      value: _cubit,
+      child: BlocBuilder<IotCubit, IotState>(
+        builder: (context, s) {
+          if (s.loading && s.data == null) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(width: 56, height: 56, child: CircularProgressIndicator(color: Color(0xFF10B981))),
+                  const SizedBox(height: 16),
+                  Text(context.wt('iot.connecting'), style: const TextStyle(color: Color(0xFF34D399))),
                 ],
               ),
-              Expanded(
-                child: TabBarView(
-                  children: [
-                    _LiveTab(state: state),
-                    _HistoryTab(deviceId: state.selectedId!),
-                    _WeatherTab(deviceId: state.selectedId!),
-                    ManualEntryForm(),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+            );
+          }
+          return _body(context, s);
+        },
+      ),
     );
   }
-}
 
-class _DeviceSelector extends StatelessWidget {
-  const _DeviceSelector({required this.state});
-  final DashboardState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final uniqueDevices = <int, Device>{};
-    for (final d in state.devices) {
-      uniqueDevices[d.id] = d;
+  Future<void> _runAction(IotState s) async {
+    final ctx = context.read<FarmContextCubit>().state.asRequestContext;
+    if (s.isManual) {
+      final ok = await _cubit.submitManual();
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to submit manual diagnosis')));
+      }
+      if (!mounted) return;
+      _cubit.runRag(ctx);
+    } else {
+      unawaited(_cubit.fetchData(s.selected?.id));
+      _cubit.runRag(ctx);
     }
-    final deviceList = uniqueDevices.values.toList();
+  }
 
-    final hasSelected =
-        state.selectedId != null && uniqueDevices.containsKey(state.selectedId);
-    final int? selectedValue = hasSelected
-        ? state.selectedId
-        : (deviceList.isNotEmpty ? deviceList.first.id : null);
+  Widget _body(BuildContext context, IotState s) {
+    final live = !s.isManual;
+    final active = _activeSensors(s);
+    final noDevices = s.hasCheckedDevices && s.devices.isEmpty && live;
+    final awaiting = !noDevices && s.selected == null && live;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: DropdownButtonFormField<int>(
-              value: selectedValue,
-              decoration: InputDecoration(
-                labelText: context.tr('select_device'),
-                prefixIcon: Icon(Icons.sensors),
-                isDense: true,
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+      children: [
+        if (!s.loading && s.data == null && s.isManual) ...[
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEAB308).withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(999),
               ),
-              items: [
-                for (final d in deviceList)
-                  DropdownMenuItem(value: d.id, child: Text(d.name)),
-              ],
-              onChanged: (v) {
-                if (v != null) context.read<DashboardCubit>().selectDevice(v);
+              child: Text(
+                context.wt('iot.telemetryOffline'),
+                style: const TextStyle(color: Color(0xFFA16207), fontSize: 13, fontWeight: FontWeight.w500),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        _controls(context, s),
+        const SizedBox(height: 12),
+        const GlobalContextBar(),
+        const SizedBox(height: 12),
+        if (noDevices)
+          const _NoDevices()
+        else if (awaiting)
+          const _AwaitingSelection()
+        else ...[
+          if (s.showDiagnostics) ...[
+            DiagnosticsPanel(
+              isStreaming: s.ragStreaming,
+              streamContent: s.ragContent,
+              thinkingContent: s.ragThinking,
+              isThinking: s.ragIsThinking,
+              isComplete: s.ragComplete,
+              hasError: s.ragError,
+              errorMessage: s.ragErrorMsg,
+              onRetry: () => _cubit.runRag(context.read<FarmContextCubit>().state.asRequestContext),
+              onNewAnalysis: _cubit.newAnalysis,
+            ),
+            const SizedBox(height: 16),
+          ],
+          SizedBox(
+            height: 360,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: active.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 16),
+              itemBuilder: (context, i) {
+                final (sensor, val) = active[i];
+                return SizedBox(
+                  width: 260,
+                  child: SensorCard(
+                    key: ValueKey('card-${sensor.key}'),
+                    sensor: sensor,
+                    manual: s.isManual,
+                    displayVal: val,
+                    manualInput: s.manualInputs[sensor.key] ?? '',
+                    isLive: live && sensor.key == 'Soil_Moisture' && val != 0,
+                    onManualChange: (v) => _cubit.setManual(sensor.key, v),
+                  ),
+                );
               },
             ),
           ),
-          IconButton(
-            tooltip: '${context.tr('refresh')} · 1 ⚡',
-            // Disabled while in flight so a second tap can't queue a
-            // duplicate (and a second charge).
-            onPressed: state.statusLoading
-                ? null
-                : () => context.read<DashboardCubit>().refresh(),
-            icon: state.statusLoading
-                ? SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(Icons.sync),
+          const SizedBox(height: 24),
+          _WeatherSection(state: s),
+          const SizedBox(height: 24),
+          _historySection(context, s, active),
+          if (s.selected != null) ...[
+            const SizedBox(height: 24),
+            MacroWeatherChart(deviceId: s.selected!.id, repo: _repo, onLoaded: _cubit.recommitWeather),
+          ],
+          const SizedBox(height: 24),
+          IoTMap(devices: s.devices),
+        ],
+      ],
+    );
+  }
+
+  /// Web `activeSensors`: value per sensor, then the visibility rules.
+  List<(SensorDef, double?)> _activeSensors(IotState s) {
+    final out = <(SensorDef, double?)>[];
+    for (final sensor in allSensors) {
+      double? v;
+      var fromHistory = false;
+      if (s.isManual) {
+        final raw = (s.manualInputs[sensor.key] ?? '').trim();
+        v = raw.isEmpty ? 0 : (double.tryParse(raw) ?? double.nan);
+      } else if (s.data != null) {
+        v = toD(s.data!.sensors[sensor.key]) ?? 0;
+      } else {
+        v = s.history.isNotEmpty ? s.history.last[sensor.historyKey] : 0;
+        fromHistory = true;
+      }
+      if (!fromHistory && sensor.divideBy != null && v != null && v != 0 && !v.isNaN) {
+        v = round2(v / sensor.divideBy!);
+      } else if (fromHistory && v != null) {
+        v = round2(v);
+      }
+
+      bool keep;
+      if (s.isManual) {
+        keep = true;
+      } else if (s.data != null && s.data!.visibleKeys != null) {
+        keep = s.data!.visibleKeys!.contains(sensor.key) && !(v == 0 && zeroMeansAbsent.contains(sensor.key));
+      } else {
+        keep = v != null && v != 0;
+      }
+      if (keep) out.add((sensor, v));
+    }
+    return out;
+  }
+
+  String _freshness(BuildContext context, int? lastSeen) {
+    final ar = context.isArabic;
+    if (lastSeen == null) return ar ? 'لم تصل قراءات مباشرة بعد' : 'No live readings yet';
+    final ago = lastSeen < 60
+        ? (ar ? '$lastSeen ث' : '${lastSeen}s')
+        : lastSeen < 3600
+        ? (ar ? '${lastSeen ~/ 60} د' : '${lastSeen ~/ 60}m')
+        : (ar ? '${lastSeen ~/ 3600} س' : '${lastSeen ~/ 3600}h');
+    return ar ? 'مباشر · آخر قراءة منذ $ago' : 'Live · last reading $ago ago';
+  }
+
+  Widget _controls(BuildContext context, IotState s) {
+    final p = context.palette;
+    final scheme = Theme.of(context).colorScheme;
+    final live = !s.isManual;
+    final busy = s.isManual ? s.manualLoading : (s.loading || s.ragStreaming);
+    final spinning = s.isManual ? s.manualLoading : s.loading;
+    final label = s.isManual
+        ? (s.manualLoading ? context.wt('iot.processing') : context.wt('iot.runAnalysis'))
+        : (s.loading ? context.wt('iot.scanning') : context.wt('iot.runDeepAnalysis'));
+
+    Widget segment(DataMode m, String text) {
+      final on = s.mode == m;
+      return Expanded(
+        child: Semantics(
+          button: true,
+          selected: on,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => _cubit.setMode(m),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              constraints: const BoxConstraints(minHeight: 40),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: on ? p.leaf : null, borderRadius: BorderRadius.circular(10)),
+              child: Text(
+                text,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: on ? Colors.white : Colors.grey.shade500,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final devices = <int, Device>{for (final d in s.devices) d.id: d};
+    final selectedId = s.selected != null && devices.containsKey(s.selected!.id) ? s.selected!.id : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+          ),
+          child: Row(
+            children: [
+              segment(DataMode.live, context.wt('iot.liveConnect')),
+              segment(DataMode.manual, context.wt('iot.manualEntry')),
+            ],
+          ),
+        ),
+        if (live) ...[
+          const SizedBox(height: 12),
+          DropdownButtonFormField<int>(
+            key: ValueKey('dev-$selectedId-${devices.length}'),
+            initialValue: selectedId,
+            isExpanded: true,
+            hint: Text(context.wt('iot.selectDevice')),
+            decoration: const InputDecoration(isDense: true),
+            items: [
+              for (final d in devices.values)
+                DropdownMenuItem(value: d.id, child: Text(d.name, overflow: TextOverflow.ellipsis)),
+            ],
+            onChanged: (v) {
+              if (v != null) _cubit.selectDevice(v);
+            },
+          ),
+        ],
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            if (s.selected != null && live) ...[
+              Expanded(
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: p.leaf,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(44),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: _cubit.syncNow,
+                  icon: const Icon(Icons.sync, size: 16),
+                  label: Text(context.wt('iot.syncNow'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: p.accent,
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor: p.accent.withValues(alpha: 0.7),
+                  disabledForegroundColor: Colors.white,
+                  minimumSize: const Size.fromHeight(44),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: busy ? null : () => _runAction(s),
+                icon: spinning
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.smart_toy_outlined, size: 18),
+                label: Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+        if (s.selected != null && live && s.data != null) ...[
+          const SizedBox(height: 10),
+          Semantics(
+            liveRegion: true,
+            child: Row(
+              children: [
+                _FreshDot(fresh: (s.data!.lastSeenSeconds ?? 1 << 30) < 120),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _freshness(context, s.data!.lastSeenSeconds),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onSurface.withValues(alpha: 0.7)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _historySection(BuildContext context, IotState s, List<(SensorDef, double?)> active) {
+    final scheme = Theme.of(context).colorScheme;
+    final p = context.palette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.monitor_heart_outlined, color: p.accent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(context.wt('iot.historicalTelem'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ),
+            DropdownButton<String>(
+              value: s.historyInterval,
+              borderRadius: BorderRadius.circular(12),
+              underline: const SizedBox.shrink(),
+              items: [
+                for (final iv in IotState.historyIntervals)
+                  DropdownMenuItem(
+                    value: iv,
+                    child: Text(context.wt(iv == 'Live' ? 'iot.liveRaw' : 'iot.${iv.toLowerCase()}')),
+                  ),
+              ],
+              onChanged: (v) {
+                if (v != null) _cubit.setHistoryInterval(v);
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 230,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: active.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 16),
+            itemBuilder: (context, i) {
+              final sensor = active[i].$1;
+              final color = Color(sensorThemeColors[sensor.key] ?? 0xFFC47A2C);
+              return Container(
+                width: 280,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: scheme.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            sensorLabel(context, sensor),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(color: color.withValues(alpha: 0.12), shape: BoxShape.circle),
+                          child: Icon(sensorIcon(sensor.key), size: 16, color: color),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: s.loadingHistory
+                          ? Center(
+                              child: Text(
+                                context.wt('iot.scanningArray'),
+                                style: TextStyle(color: p.leaf, fontWeight: FontWeight.w500, fontSize: 13),
+                              ),
+                            )
+                          : s.history.isNotEmpty
+                          ? SensorHistoryChart(
+                              sensor: sensor,
+                              rows: s.history,
+                              interval: s.historyInterval,
+                              arabic: context.isArabic,
+                            )
+                          : Center(
+                              child: Text(
+                                context.wt('iot.noHistory'),
+                                style: TextStyle(color: Colors.grey.shade500, fontSize: 12, fontWeight: FontWeight.w500),
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _FreshDot extends StatefulWidget {
+  const _FreshDot({required this.fresh});
+  final bool fresh;
+
+  @override
+  State<_FreshDot> createState() => _FreshDotState();
+}
+
+class _FreshDotState extends State<_FreshDot> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(seconds: 2))
+    ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dot = Container(
+      width: 8,
+      height: 8,
+      decoration: BoxDecoration(
+        color: widget.fresh ? const Color(0xFF10B981) : const Color(0xFFF59E0B),
+        shape: BoxShape.circle,
+      ),
+    );
+    if (!widget.fresh) return dot;
+    return FadeTransition(opacity: Tween(begin: 0.5, end: 1.0).animate(_c), child: dot);
+  }
+}
+
+class _NoDevices extends StatelessWidget {
+  const _NoDevices();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 40),
+      child: Container(
+        padding: const EdgeInsets.all(28),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [scheme.onSurface.withValues(alpha: 0.05), Colors.transparent],
+          ),
+        ),
+        child: Column(
+          children: [
+            Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(color: p.accent.withValues(alpha: 0.2), shape: BoxShape.circle),
+              child: Icon(Icons.monitor_heart_outlined, color: p.accent, size: 32),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              context.wt('iot.hardwareIntegrationReq'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              context.wt('iot.noRegisteredSensors'),
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: scheme.onSurface.withValues(alpha: 0.7)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AwaitingSelection extends StatelessWidget {
+  const _AwaitingSelection();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 60, horizontal: 16),
+      child: Column(
+        children: [
+          Container(
+            width: 80,
+            height: 80,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(color: scheme.onSurface.withValues(alpha: 0.2), width: 2),
+            ),
+            child: Icon(Icons.location_on_outlined, size: 32, color: scheme.onSurface.withValues(alpha: 0.55)),
+          ),
+          const SizedBox(height: 24),
+          Text(
+            context.wt('iot.awaitingNodeSelection'),
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: scheme.onSurface.withValues(alpha: 0.8)),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            context.wt('iot.selectNodeDesc'),
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, color: scheme.onSurface.withValues(alpha: 0.6)),
           ),
         ],
       ),
@@ -201,63 +609,96 @@ class _DeviceSelector extends StatelessWidget {
   }
 }
 
-class _LiveTab extends StatelessWidget {
-  const _LiveTab({required this.state});
-  final DashboardState state;
+/// Macro weather cards (Open-Meteo `current` + Nominatim place name).
+class _WeatherSection extends StatelessWidget {
+  const _WeatherSection({required this.state});
+  final IotState state;
+
+  String _unit(BuildContext context, String key, String fallback) {
+    final v = context.wt('common.units.$key');
+    return v == key ? fallback : v;
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (state.statusLoading && state.iot == null) {
-      return LoadingView();
-    }
-    final iot = state.iot;
-    if (iot == null) {
-      return ErrorView(
-        message: context.tr('no_data'),
-        onRetry: () => context.read<DashboardCubit>().loadStatus(),
-      );
-    }
-    final device = state.selectedDevice;
-    final sensors = [
-      for (final m in SensorMeta.all)
-        if (iot.sensors.containsKey(m.key)) (m, iot.sensors[m.key]!),
+    final s = state;
+    final w = s.weather;
+    final p = context.palette;
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final items = [
+      (context.wt('iot.ambientTemp'), w?.temperature, _unit(context, 'celsius', '°C'), Icons.thermostat, const Color(0xFFF97316)),
+      (context.wt('dashboard.hum'), w?.humidity, _unit(context, 'percent', '%'), Icons.water_drop_outlined, const Color(0xFF3B82F6)),
+      (context.wt('iot.rainfall'), w?.precipitation, _unit(context, 'mm', 'mm'), Icons.grain, const Color(0xFF06B6D4)),
+      (context.wt('iot.cloudCover'), w?.clouds, _unit(context, 'percent', '%'), Icons.cloud_outlined, const Color(0xFF64748B)),
+      (context.wt('iot.windSpeed'), w?.wind, _unit(context, 'km_h', 'km/h'), Icons.air, const Color(0xFF14B8A6)),
+      (context.wt('iot.solarRad'), w?.solar, _unit(context, 'W_m2', 'W/m²'), Icons.wb_sunny_outlined, const Color(0xFFF59E0B)),
     ];
 
-    return RefreshIndicator(
-      onRefresh: () => context.read<DashboardCubit>().loadStatus(),
-      child: ListView(
-        padding: EdgeInsets.all(16),
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [scheme.onSurface.withValues(alpha: 0.04), scheme.onSurface.withValues(alpha: 0.08)],
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _MqttBadge(
-            status: iot.mqttStatus,
-            live: iot.hasLiveData,
-            lastUpdated: state.lastUpdated,
-          ),
-          SizedBox(height: 12),
-          ActuatorsCard(),
-          SchedulesCard(),
-          DiagnosisCard(diagnosis: iot.diagnosis),
-          SizedBox(height: 8),
-          DeepAnalysisCard(
-            deviceId: state.selectedId!,
-            sensors: iot.sensors,
-            enabled: iot.hasLiveData,
-          ),
-          SizedBox(height: 16),
-          if (!iot.hasLiveData)
-            Card(
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Row(
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.info_outline),
-                    SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        context.ui(
-                          'No live data from this device yet. Try Refresh, or use Manual entry.',
+                    Row(
+                      children: [
+                        const Icon(Icons.wb_sunny, color: Color(0xFFF59E0B), size: 22),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(context.wt('iot.macroWeather'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                         ),
-                      ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Icon(Icons.location_on_outlined, size: 14, color: p.accent),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            s.loadingWeather
+                                ? context.wt('iot.resolvingLoc')
+                                : ((w?.locationName?.isNotEmpty ?? false) ? w!.locationName! : context.wt('iot.locationNone')),
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: Colors.grey.shade600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              if (s.loadingWeather)
+                SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: p.leaf)),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (w == null && !s.loadingWeather)
+            Opacity(
+              opacity: 0.4,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 28),
+                child: Column(
+                  children: [
+                    const Icon(Icons.cloud_outlined, size: 48),
+                    const SizedBox(height: 8),
+                    Text(
+                      context.wt('iot.awaitingNode').toUpperCase(),
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, letterSpacing: 1),
                     ),
                   ],
                 ),
@@ -267,302 +708,72 @@ class _LiveTab extends StatelessWidget {
             GridView.count(
               crossAxisCount: 2,
               shrinkWrap: true,
-              physics: NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              // Taller than wide-ish: the card carries a value, a range bar
-              // and an in/out-of-range verdict.
-              childAspectRatio: 1.18,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 1.45,
               children: [
-                for (final (meta, value) in sensors)
-                  SensorCard(meta: meta, value: value),
-              ],
-            ),
-          if (device != null && device.hasLocation) ...[
-            SizedBox(height: 16),
-            Text(
-              context.ui('Device location'),
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: SizedBox(
-                height: 200,
-                child: AppMap(
-                  center: LatLng(device.latitude!, device.longitude!),
-                  zoom: 14,
-                  satellite: true,
-                  interactive: false,
-                  markers: [LatLng(device.latitude!, device.longitude!)],
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _MqttBadge extends StatelessWidget {
-  const _MqttBadge({
-    required this.status,
-    required this.live,
-    this.lastUpdated,
-  });
-  final String status;
-  final bool live;
-  final DateTime? lastUpdated;
-
-  static String _clock(DateTime t) =>
-      '${t.hour.toString().padLeft(2, '0')}:'
-      '${t.minute.toString().padLeft(2, '0')}';
-
-  @override
-  Widget build(BuildContext context) {
-    final connected = status.toLowerCase().contains('connect') || live;
-    final color = connected ? Colors.green : Colors.grey;
-    return Row(
-      children: [
-        Icon(Icons.circle, size: 12, color: color),
-        SizedBox(width: 8),
-        Expanded(child: Text('MQTT: ${context.ui(status)}')),
-        if (lastUpdated != null)
-          Text(
-            '${context.ui('Updated')} ${_clock(lastUpdated!)}',
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: Theme.of(context).colorScheme.outline,
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _HistoryTab extends StatefulWidget {
-  const _HistoryTab({required this.deviceId});
-  final int deviceId;
-
-  @override
-  State<_HistoryTab> createState() => _HistoryTabState();
-}
-
-class _HistoryTabState extends State<_HistoryTab>
-    with AutomaticKeepAliveClientMixin {
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<HistoryCubit>().load(widget.deviceId);
-    });
-  }
-
-  @override
-  void didUpdateWidget(covariant _HistoryTab old) {
-    super.didUpdateWidget(old);
-    // The tab is kept alive across device changes, so initState does not run
-    // again. Without this the chart would keep showing the previous device's
-    // data until the user happened to change the interval.
-    if (old.deviceId != widget.deviceId) {
-      final cubit = context.read<HistoryCubit>();
-      cubit.load(widget.deviceId, interval: cubit.state.interval);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    return BlocBuilder<HistoryCubit, HistoryState>(
-      builder: (context, state) {
-        return ListView(
-          padding: EdgeInsets.all(16),
-          children: [
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final iv in HistoryState.intervals)
-                  ChoiceChip(
-                    label: Text(iv),
-                    selected: state.interval == iv,
-                    onSelected: (_) => context.read<HistoryCubit>().load(
-                      widget.deviceId,
-                      interval: iv,
+                for (final (label, val, unit, icon, color) in items)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: dark ? const Color(0x990F172A) : Colors.white.withValues(alpha: 0.8),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.3)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(5),
+                              decoration: BoxDecoration(
+                                color: color.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(icon, size: 16, color: color),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                label.toUpperCase(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey.shade500, letterSpacing: 1),
+                              ),
+                            ),
+                          ],
+                        ),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              Text(
+                                s.loadingWeather || val == null ? '--' : formatNum(val),
+                                style: TextStyle(
+                                  fontSize: 32,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -1,
+                                  color: dark ? color : scheme.onSurface,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(unit, style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.grey.shade500)),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
               ],
             ),
-            SizedBox(height: 16),
-            // `initial` means the first query hasn't run yet — it must read as
-            // loading, not as "no data", or an empty screen on entry looks
-            // like data loss.
-            if (state.state == LoadState.initial ||
-                state.state == LoadState.loading)
-              Padding(padding: EdgeInsets.all(40), child: LoadingView())
-            else if (state.state == LoadState.error)
-              ErrorView(
-                message: state.error ?? context.tr('error_generic'),
-                onRetry: () =>
-                    context.read<HistoryCubit>().load(widget.deviceId),
-              )
-            else if (state.points.isEmpty)
-              _NoResults(
-                message:
-                    'No readings recorded for this device over '
-                    '"${state.interval}".',
-                hint: 'Try a longer range, or check the device is reporting.',
-                onRetry: () => context.read<HistoryCubit>().load(
-                  widget.deviceId,
-                  interval: state.interval,
-                ),
-              )
-            else
-              HistoryChart(points: state.points),
-          ],
-        );
-      },
-    );
-  }
-}
-
-/// Empty state for a query that ran and legitimately returned nothing.
-///
-/// Kept distinct from loading and from errors: "no records matched" is a
-/// different situation from "still fetching" or "the request failed", and
-/// conflating them reads to users as data loss.
-class _NoResults extends StatelessWidget {
-  const _NoResults({
-    required this.message,
-    required this.hint,
-    required this.onRetry,
-  });
-
-  final String message;
-  final String hint;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: EdgeInsets.symmetric(vertical: 32, horizontal: 8),
-      child: Column(
-        children: [
-          Icon(
-            Icons.query_stats,
-            size: 40,
-            color: theme.colorScheme.outlineVariant,
-          ),
-          SizedBox(height: 12),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium,
-          ),
-          SizedBox(height: 6),
-          Text(
-            hint,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.outline,
-            ),
-          ),
-          SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: onRetry,
-            icon: Icon(Icons.refresh, size: 18),
-            label: Text(context.tr('retry')),
-          ),
         ],
       ),
-    );
-  }
-}
-
-class _WeatherTab extends StatefulWidget {
-  const _WeatherTab({required this.deviceId});
-  final int deviceId;
-
-  @override
-  State<_WeatherTab> createState() => _WeatherTabState();
-}
-
-class _WeatherTabState extends State<_WeatherTab>
-    with AutomaticKeepAliveClientMixin {
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<WeatherCubit>().load(widget.deviceId);
-    });
-  }
-
-  @override
-  void didUpdateWidget(covariant _WeatherTab old) {
-    super.didUpdateWidget(old);
-    // See _HistoryTab: kept alive, so a device change needs an explicit reload.
-    if (old.deviceId != widget.deviceId) {
-      final cubit = context.read<WeatherCubit>();
-      cubit.load(widget.deviceId, interval: cubit.state.interval);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    return BlocBuilder<WeatherCubit, WeatherState>(
-      builder: (context, state) {
-        return ListView(
-          padding: EdgeInsets.all(16),
-          children: [
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final iv in WeatherState.intervals)
-                  ChoiceChip(
-                    label: Text(iv),
-                    selected: state.interval == iv,
-                    onSelected: (_) => context.read<WeatherCubit>().load(
-                      widget.deviceId,
-                      interval: iv,
-                    ),
-                  ),
-              ],
-            ),
-            SizedBox(height: 16),
-            if (state.state == LoadState.initial ||
-                state.state == LoadState.loading)
-              Padding(padding: EdgeInsets.all(40), child: LoadingView())
-            else if (state.state == LoadState.error)
-              ErrorView(
-                message: state.error ?? context.tr('error_generic'),
-                onRetry: () =>
-                    context.read<WeatherCubit>().load(widget.deviceId),
-              )
-            else if (state.points.isEmpty)
-              _NoResults(
-                message:
-                    'No weather recorded for this device over '
-                    '"${state.interval}".',
-                hint:
-                    'Weather is logged against the device location — set one '
-                    'in My Devices if this stays empty.',
-                onRetry: () => context.read<WeatherCubit>().load(
-                  widget.deviceId,
-                  interval: state.interval,
-                ),
-              )
-            else
-              WeatherChart(points: state.points),
-          ],
-        );
-      },
     );
   }
 }
