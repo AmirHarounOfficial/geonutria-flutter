@@ -1,230 +1,161 @@
-import 'package:geonutria_mobile/core/localization/app_localizations.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
 import '../../data/iot_models.dart';
+import '../../data/sensor_defs.dart';
 
-/// Selectable metric for the history chart, with the unit it is measured in.
-class _Metric {
-  const _Metric(this.label, this.unit, this.selector);
-  final String label;
-  final String unit;
-  final double? Function(HistoryPoint) selector;
+const _arWeekdays = ['الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد'];
+const _enWeekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const _arMonths = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const _enMonths = [
+  'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December',
+];
 
-  String get axisLabel => unit.isEmpty ? label : '$label ($unit)';
+String _two(int n) => n.toString().padLeft(2, '0');
+
+String _clock(DateTime d, bool ar) {
+  final h12 = d.hour % 12 == 0 ? 12 : d.hour % 12;
+  final pm = d.hour >= 12;
+  return '${_two(h12)}:${_two(d.minute)} ${ar ? (pm ? 'م' : 'ص') : (pm ? 'PM' : 'AM')}';
 }
 
-/// Time-series line chart for historical readings, with a metric chooser.
-class HistoryChart extends StatefulWidget {
-  const HistoryChart({super.key, required this.points});
-  final List<HistoryPoint> points;
-
-  @override
-  State<HistoryChart> createState() => _HistoryChartState();
+/// Web history `timeLabel` (`toLocale*String` in `en-US` / `ar-EG-u-nu-latn`,
+/// i.e. Arabic words with Western digits).
+String historyTimeLabel(String raw, String interval, bool ar) {
+  if (interval == 'Years' && RegExp(r'^\d{4}$').hasMatch(raw.trim())) return raw.trim();
+  final d = DateTime.tryParse(raw);
+  if (d == null) return raw;
+  final wd = (ar ? _arWeekdays : _enWeekdays)[d.weekday - 1];
+  final mon = (ar ? _arMonths : _enMonths)[d.month - 1];
+  switch (interval) {
+    case 'Hours':
+      return '${ar ? wd : wd.substring(0, 3)} ${_clock(d, ar)}';
+    case 'Days':
+    case 'Weeks':
+      return ar ? '$wd، ${d.day} $mon' : '$wd, ${mon.substring(0, 3)} ${d.day}';
+    case 'Months':
+      return '$mon ${d.year}';
+    case 'Years':
+      return '${d.year}';
+    default:
+      return _clock(d, ar);
+  }
 }
 
-class _HistoryChartState extends State<HistoryChart> {
-  static final _metrics = <_Metric>[
-    _Metric('Moisture', '%', (p) => p.moisture),
-    _Metric('Soil Temp', '°C', (p) => p.soilTemp),
-    _Metric('Temp', '°C', (p) => p.temperature),
-    _Metric('Humidity', '%', (p) => p.humidity),
-    _Metric('pH', '', (p) => p.ph),
-    _Metric('N', 'mg/kg', (p) => p.nitrogen),
-    _Metric('P', 'mg/kg', (p) => p.phosphorus),
-    _Metric('K', 'mg/kg', (p) => p.potassium),
-    _Metric('EC', 'µS/cm', (p) => p.ec),
-  ];
+/// One history area chart (web `AreaChart` per active sensor): series colour
+/// gradient 0.6 → 0, auto Y domain, tooltip with 2 decimals, nulls skipped.
+class SensorHistoryChart extends StatelessWidget {
+  const SensorHistoryChart({super.key, required this.sensor, required this.rows, required this.interval, required this.arabic});
 
-  int _selected = 0;
-
-  /// Compact axis value: no trailing decimals on whole numbers, and large
-  /// values abbreviated, so labels stay narrow enough not to collide.
-  static String _fmtValue(double v) {
-    final a = v.abs();
-    if (a >= 10000) return '${(v / 1000).toStringAsFixed(0)}k';
-    if (a >= 100) return v.toStringAsFixed(0);
-    if (a >= 10) return v.toStringAsFixed(v == v.roundToDouble() ? 0 : 1);
-    return v.toStringAsFixed(v == v.roundToDouble() ? 0 : 1);
-  }
-
-  /// Best-effort time label from the backend's timestamp string.
-  /// Falls back to the raw tail of the string when it will not parse, which
-  /// is still more useful than no label at all.
-  static String _fmtTime(String raw) {
-    final t = DateTime.tryParse(raw);
-    if (t != null) {
-      final hh = t.hour.toString().padLeft(2, '0');
-      final mm = t.minute.toString().padLeft(2, '0');
-      return '$hh:$mm';
-    }
-    final s = raw.trim();
-    if (s.length >= 16 && s.contains(' ')) return s.substring(11, 16);
-    return s.length > 5 ? s.substring(s.length - 5) : s;
-  }
+  final SensorDef sensor;
+  final List<HistoryRow> rows;
+  final String interval;
+  final bool arabic;
 
   @override
   Widget build(BuildContext context) {
-    final metric = _metrics[_selected];
-    final theme = Theme.of(context);
+    final color = Color(sensorThemeColors[sensor.key] ?? 0xFFC47A2C);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final axisColor = dark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final labels = [for (final r in rows) historyTimeLabel(r.timestamp, interval, arabic)];
+    final spots = <FlSpot>[
+      for (var i = 0; i < rows.length; i++)
+        if (rows[i][sensor.historyKey] != null) FlSpot(i.toDouble(), rows[i][sensor.historyKey]!),
+    ];
+    if (spots.isEmpty) return const SizedBox.shrink();
 
-    final spots = <FlSpot>[];
-    final indexToLabel = <int, String>{};
-    for (var i = 0; i < widget.points.length; i++) {
-      final v = metric.selector(widget.points[i]);
-      if (v != null) {
-        spots.add(FlSpot(i.toDouble(), v));
-        indexToLabel[i] = _fmtTime(widget.points[i].timestamp);
-      }
+    var minY = spots.map((s) => s.y).reduce((a, b) => a < b ? a : b);
+    var maxY = spots.map((s) => s.y).reduce((a, b) => a > b ? a : b);
+    if (maxY - minY < 1e-9) {
+      final pad = maxY.abs() < 1 ? 1.0 : maxY.abs() * 0.1;
+      minY -= pad;
+      maxY += pad;
     }
+    final yInterval = (maxY - minY) / 3;
+    final xInterval = rows.length <= 3 ? 1.0 : (rows.length / 3).ceilToDouble();
 
-    // Pad the value range so the line never sits flat on the axis, and derive
-    // a tick interval from it — fl_chart's default packs labels together and
-    // they overlap on a narrow screen.
-    double minY = 0, maxY = 1, yInterval = 1;
-    if (spots.isNotEmpty) {
-      minY = spots.map((s) => s.y).reduce((a, b) => a < b ? a : b);
-      maxY = spots.map((s) => s.y).reduce((a, b) => a > b ? a : b);
-      if (maxY - minY < 1e-6) {
-        // A flat series still needs a visible band around it.
-        final pad = maxY.abs() < 1 ? 1.0 : maxY.abs() * 0.1;
-        minY -= pad;
-        maxY += pad;
-      } else {
-        final pad = (maxY - minY) * 0.1;
-        minY -= pad;
-        maxY += pad;
-      }
-      yInterval = (maxY - minY) / 4;
-      if (yInterval <= 0) yInterval = 1;
-    }
-
-    // Aim for ~4 time labels regardless of how many points came back.
-    final xInterval = spots.length <= 1
-        ? 1.0
-        : (widget.points.length / 4).ceilToDouble().clamp(1, 1e9).toDouble();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: _metrics.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (ctx, i) => ChoiceChip(
-              label: Text(_metrics[i].label),
-              selected: i == _selected,
-              onSelected: (_) => setState(() => _selected = i),
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: LineChart(
+        LineChartData(
+          minX: 0,
+          maxX: rows.length <= 1 ? 1.0 : (rows.length - 1).toDouble(),
+          minY: minY,
+          maxY: maxY,
+          gridData: const FlGridData(show: false),
+          borderData: FlBorderData(show: false),
+          titlesData: FlTitlesData(
+            topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+            leftTitles: AxisTitles(
+              sideTitles: SideTitles(
+                showTitles: true,
+                reservedSize: 35,
+                interval: yInterval > 0 ? yInterval : 1,
+                getTitlesWidget: (v, meta) => Text(
+                  v.toStringAsFixed(1),
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: axisColor),
+                ),
+              ),
+            ),
+            bottomTitles: AxisTitles(
+              sideTitles: SideTitles(
+                showTitles: true,
+                reservedSize: 22,
+                interval: xInterval,
+                getTitlesWidget: (v, meta) {
+                  final i = v.round();
+                  if (i < 0 || i >= labels.length || v != i.toDouble()) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      labels[i],
+                      maxLines: 1,
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: axisColor),
+                    ),
+                  );
+                },
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          '${context.ui(metric.label)} (${metric.unit})',
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: theme.colorScheme.outline,
+          lineTouchData: LineTouchData(
+            touchTooltipData: LineTouchTooltipData(
+              getTooltipColor: (_) => dark ? const Color(0xFF1E293B) : const Color(0xFF1B263B),
+              getTooltipItems: (touched) => [
+                for (final t in touched)
+                  LineTooltipItem(
+                    '${labels[t.x.round()]}\n',
+                    const TextStyle(color: Color(0xFF94A3B8), fontSize: 10),
+                    children: [
+                      TextSpan(
+                        text: t.y.toStringAsFixed(2),
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        SizedBox(
-          height: 240,
-          child: spots.isEmpty
-              ? Center(
-                  child: Text(
-                    context.ui('No readings in this range'),
-                    style: theme.textTheme.bodySmall,
-                  ),
-                )
-              : Padding(
-                  // Room for the last time label so it isn't clipped.
-                  padding: const EdgeInsets.only(right: 12),
-                  child: LineChart(
-                    LineChartData(
-                      minY: minY,
-                      maxY: maxY,
-                      gridData: FlGridData(
-                        show: true,
-                        drawVerticalLine: false,
-                        horizontalInterval: yInterval,
-                      ),
-                      titlesData: FlTitlesData(
-                        topTitles: const AxisTitles(
-                          sideTitles: SideTitles(showTitles: false),
-                        ),
-                        rightTitles: const AxisTitles(
-                          sideTitles: SideTitles(showTitles: false),
-                        ),
-                        leftTitles: AxisTitles(
-                          sideTitles: SideTitles(
-                            showTitles: true,
-                            reservedSize: 46,
-                            interval: yInterval,
-                            getTitlesWidget: (value, meta) => Padding(
-                              padding: const EdgeInsetsDirectional.only(end: 6),
-                              child: Text(
-                                _fmtValue(value),
-                                style: theme.textTheme.labelSmall,
-                                textAlign: TextAlign.end,
-                              ),
-                            ),
-                          ),
-                        ),
-                        bottomTitles: AxisTitles(
-                          sideTitles: SideTitles(
-                            showTitles: true,
-                            reservedSize: 28,
-                            interval: xInterval,
-                            getTitlesWidget: (value, meta) {
-                              final label = indexToLabel[value.round()];
-                              if (label == null) return const SizedBox.shrink();
-                              return Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: Text(
-                                  label,
-                                  style: theme.textTheme.labelSmall,
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                      borderData: FlBorderData(show: false),
-                      lineTouchData: LineTouchData(
-                        touchTooltipData: LineTouchTooltipData(
-                          getTooltipItems: (touched) => touched.map((t) {
-                            final when = indexToLabel[t.x.round()] ?? '';
-                            final unit = metric.unit.isEmpty
-                                ? ''
-                                : ' ${metric.unit}';
-                            return LineTooltipItem(
-                              '${_fmtValue(t.y)}$unit\n$when',
-                              theme.textTheme.labelSmall ?? const TextStyle(),
-                            );
-                          }).toList(),
-                        ),
-                      ),
-                      lineBarsData: [
-                        LineChartBarData(
-                          spots: spots,
-                          isCurved: true,
-                          barWidth: 2.5,
-                          color: theme.colorScheme.primary,
-                          dotData: const FlDotData(show: false),
-                          belowBarData: BarAreaData(
-                            show: true,
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.12,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+          lineBarsData: [
+            LineChartBarData(
+              spots: spots,
+              isCurved: true,
+              preventCurveOverShooting: true,
+              color: color,
+              barWidth: 3,
+              dotData: const FlDotData(show: false),
+              belowBarData: BarAreaData(
+                show: true,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [color.withValues(alpha: 0.6), color.withValues(alpha: 0)],
                 ),
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }

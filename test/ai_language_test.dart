@@ -1,57 +1,67 @@
 import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:geonutria_mobile/core/network/api_client.dart';
+import 'package:geonutria_mobile/core/network/sse.dart';
 import 'package:geonutria_mobile/core/storage/secure_session.dart';
-import 'package:geonutria_mobile/features/auth/bloc/auth_cubit.dart';
-import 'package:geonutria_mobile/features/auth/data/auth_repository.dart';
 import 'package:geonutria_mobile/features/crop_advisor/crop_advisor_cubit.dart';
+import 'package:geonutria_mobile/features/yield_predict/yield_cubit.dart';
 
 class RecordingApi extends ApiClient {
   RecordingApi() : super(SecureSession());
   final requests = <String, Map>{};
-  @override
-  Stream<ChatToken> streamChatTokens(String path, {Object? body}) {
-    requests[path] = body as Map;
-    return Stream.value(const ChatToken.content('Clay'));
-  }
-}
 
-class TestAuth extends AuthCubit {
-  TestAuth(ApiClient api)
-    : super(AuthRepository(api, SecureSession()), SecureSession());
   @override
-  AuthState get state => const AuthState(userId: 7, aiCredits: 100);
+  int? get userId => 7;
+
   @override
-  void onCreditsSpent([int amount = 5]) {}
+  Stream<SseEvent> streamSse(String path, {Object? body, Map<String, dynamic>? query}) {
+    requests[path] = body as Map;
+    return Stream.value(const SseEvent.content('Clay'));
+  }
+
+  @override
+  Future<dynamic> post(String path, {Object? body, Map<String, dynamic>? query}) async {
+    requests['$path (structured)'] = body as Map;
+    return {'soil_type': 'Clay', 'confidence': 91};
+  }
 }
 
 void main() {
   for (final lang in ['en', 'ar']) {
-    test('Soil and crop AI requests explicitly preserve $lang', () async {
+    test('Soil, crop and yield AI requests explicitly preserve $lang', () async {
       final api = RecordingApi();
-      final auth = TestAuth(api);
-      final cubit = CropAdvisorCubit(api, auth);
-      await cubit.classifySoil(
-        XFile.fromData(Uint8List.fromList([1, 2]), name: 'soil.jpg'),
-        lang: lang,
-      );
+      final cubit = CropAdvisorCubit(api);
+      await cubit.classifySoil(Uint8List.fromList([1, 2]), lang: lang);
+      expect(cubit.state.soilType, 'Clay');
       await cubit.recommend(
-        n: 10,
-        p: 20,
-        k: 30,
-        temperature: 25,
-        humidity: 50,
-        ph: 7,
-        rainfall: 100,
-        soilType: 'Clay',
+        inputs: const {'N': 10, 'P': 20, 'K': 30, 'temp': 25, 'hum': 50, 'ph': 7},
+        context: const {'waterQuantity': 25.0},
         lang: lang,
       );
       expect(api.requests['/classify-soil']!['lang'], lang);
-      expect(api.requests['/recommend-crops']!['lang'], lang);
-      expect(api.requests['/recommend-crops']!['user_id'], 7);
+      expect(api.requests['/classify-soil']!['stream'], true);
+      expect(api.requests['/classify-soil (structured)']!['stream'], false);
+      final rec = api.requests['/recommend-crops']!;
+      expect(rec['lang'], lang);
+      expect(rec['user_id'], 7);
+      expect(rec['rainfall'], 25);
+      expect(rec['soil_type'], 'Clay');
+      expect(rec['context'], {'waterQuantity': 25.0});
       await cubit.close();
-      await auth.close();
+
+      final yieldCubit = YieldCubit(api);
+      await yieldCubit.predict(
+        inputs: const {'N': 10, 'P': 20, 'K': 30, 'Temperature': 25.6, 'Humidity': 50, 'pH': 6.5},
+        context: const {},
+        lang: lang,
+      );
+      final y = api.requests['/predict-yield']!;
+      expect(y['lang'], lang);
+      expect(y['Crop'], 'rice');
+      expect(y['Rainfall'], 1200);
+      expect(y['Temperature'], 25);
+      await yieldCubit.close();
     });
   }
 }

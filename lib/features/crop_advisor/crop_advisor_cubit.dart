@@ -1,386 +1,303 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../core/error/app_exception.dart';
 import '../../core/network/api_client.dart';
-import '../auth/bloc/auth_cubit.dart';
-import '../dashboard/bloc/history_cubit.dart' show LoadState;
-import '../deep_analysis/data/analysis_context.dart';
+import '../../core/utils/image_guards.dart';
+import '../../core/utils/translate.dart';
+import '../ai_models/ai_helpers.dart';
+import '../ai_models/ai_parsers.dart';
 
 class CropAdvisorState extends Equatable {
   const CropAdvisorState({
-    this.soilState = LoadState.initial,
+    this.loadingSoil = false,
     this.soilType = '',
-    this.soilStreamContent = '',
-    this.soilThinkingContent = '',
+    this.soilStream = '',
+    this.soilThinking = '',
     this.isSoilThinking = false,
     this.isSoilComplete = false,
-    this.recState = LoadState.initial,
-    this.aiReport = '',
+    this.loadingCrops = false,
+    this.stream = '',
     this.thinking = '',
     this.isThinking = false,
-    this.streaming = false,
-    this.error,
+    this.isStreaming = false,
+    this.isComplete = false,
+    this.hasError = false,
+    this.errorMessage = '',
+    this.alert,
+    this.alertSeq = 0,
   });
 
-  final LoadState soilState;
+  final bool loadingSoil;
+
+  /// Value forwarded as `soil_type` to `/recommend-crops`.
   final String soilType;
-  final String soilStreamContent;
-  final String soilThinkingContent;
+  final String soilStream;
+  final String soilThinking;
   final bool isSoilThinking;
   final bool isSoilComplete;
 
-  final LoadState recState;
-  final String aiReport;
+  final bool loadingCrops;
+  final String stream;
   final String thinking;
   final bool isThinking;
-  final bool streaming;
+  final bool isStreaming;
+  final bool isComplete;
+  final bool hasError;
+  final String errorMessage;
 
-  final String? error;
+  /// One-shot `alert()` text; shown when [alertSeq] changes.
+  final String? alert;
+  final int alertSeq;
 
   CropAdvisorState copyWith({
-    LoadState? soilState,
+    bool? loadingSoil,
     String? soilType,
-    String? soilStreamContent,
-    String? soilThinkingContent,
+    String? soilStream,
+    String? soilThinking,
     bool? isSoilThinking,
     bool? isSoilComplete,
-    LoadState? recState,
-    String? aiReport,
+    bool? loadingCrops,
+    String? stream,
     String? thinking,
     bool? isThinking,
-    bool? streaming,
-    String? error,
+    bool? isStreaming,
+    bool? isComplete,
+    bool? hasError,
+    String? errorMessage,
   }) => CropAdvisorState(
-    soilState: soilState ?? this.soilState,
+    loadingSoil: loadingSoil ?? this.loadingSoil,
     soilType: soilType ?? this.soilType,
-    soilStreamContent: soilStreamContent ?? this.soilStreamContent,
-    soilThinkingContent: soilThinkingContent ?? this.soilThinkingContent,
+    soilStream: soilStream ?? this.soilStream,
+    soilThinking: soilThinking ?? this.soilThinking,
     isSoilThinking: isSoilThinking ?? this.isSoilThinking,
     isSoilComplete: isSoilComplete ?? this.isSoilComplete,
-    recState: recState ?? this.recState,
-    aiReport: aiReport ?? this.aiReport,
+    loadingCrops: loadingCrops ?? this.loadingCrops,
+    stream: stream ?? this.stream,
     thinking: thinking ?? this.thinking,
     isThinking: isThinking ?? this.isThinking,
-    streaming: streaming ?? this.streaming,
-    error: error,
+    isStreaming: isStreaming ?? this.isStreaming,
+    isComplete: isComplete ?? this.isComplete,
+    hasError: hasError ?? this.hasError,
+    errorMessage: errorMessage ?? this.errorMessage,
+    alert: alert,
+    alertSeq: alertSeq,
+  );
+
+  CropAdvisorState withAlert(String message) => CropAdvisorState(
+    loadingSoil: loadingSoil,
+    soilType: soilType,
+    soilStream: soilStream,
+    soilThinking: soilThinking,
+    isSoilThinking: isSoilThinking,
+    isSoilComplete: isSoilComplete,
+    loadingCrops: loadingCrops,
+    stream: stream,
+    thinking: thinking,
+    isThinking: isThinking,
+    isStreaming: isStreaming,
+    isComplete: isComplete,
+    hasError: hasError,
+    errorMessage: errorMessage,
+    alert: message,
+    alertSeq: alertSeq + 1,
   );
 
   @override
   List<Object?> get props => [
-    soilState,
-    soilType,
-    soilStreamContent,
-    soilThinkingContent,
-    isSoilThinking,
-    isSoilComplete,
-    recState,
-    aiReport,
-    thinking,
-    isThinking,
-    streaming,
-    error,
+    loadingSoil, soilType, soilStream, soilThinking, isSoilThinking, isSoilComplete,
+    loadingCrops, stream, thinking, isThinking, isStreaming, isComplete, hasError, errorMessage,
+    alert, alertSeq,
   ];
 }
 
+/// Web `views/CropRecommendView.js`: soil photo → `/classify-soil` (stream +
+/// structured call), environment inputs → `/recommend-crops` (stream).
 class CropAdvisorCubit extends Cubit<CropAdvisorState> {
-  CropAdvisorCubit(this._api, this._auth) : super(const CropAdvisorState());
+  CropAdvisorCubit(this._api) : super(const CropAdvisorState());
 
   final ApiClient _api;
-  final AuthCubit _auth;
+  final SseRun _soilRun = SseRun();
+  final SseRun _recRun = SseRun();
 
-  Future<void> classifySoil(XFile file, {required String lang}) async {
-    final uid = _auth.state.userId;
-    if (uid == null) return;
+  static String _connectError(Object e) =>
+      e is AppException && e.statusCode != null ? 'Failed to connect to AI engine' : (e is AppException ? e.message : '$e');
 
-    emit(
-      state.copyWith(
-        soilState: LoadState.loading,
-        soilStreamContent: '',
-        soilThinkingContent: '',
-        isSoilThinking: true,
-        isSoilComplete: false,
-        error: null,
-      ),
-    );
-
-    final cleanBuf = StringBuffer();
-    final thinkingBuf = StringBuffer();
-    var inThinkTag = false;
-
+  /// `handleSoilUpload`.
+  Future<void> classifySoil(Uint8List imageBytes, {required String lang}) async {
+    if (state.loadingSoil) return;
+    emit(state.copyWith(
+      loadingSoil: true,
+      soilStream: '',
+      soilThinking: '',
+      isSoilThinking: true,
+      isSoilComplete: false,
+    ));
     try {
-      final bytes = await file.readAsBytes();
-      final base64Image = base64Encode(Uint8List.fromList(bytes));
-
-      final payload = {
-        'image_base64': base64Image,
+      final compressed = compressImage(imageBytes);
+      final dataUrl = toDataUrl(compressed, mime: sniffImageMime(compressed));
+      final uid = _api.userId;
+      final payload = <String, dynamic>{
+        'image_base64': dataUrl,
         'lang': lang,
         'stream': true,
-        'user_id': uid,
+        'user_id': ?uid,
       };
-
-      final stream = _api.streamChatTokens('/classify-soil', body: payload);
-
-      await for (final token in stream) {
-        if (isClosed) return;
-
-        if (token.isReasoning) {
-          thinkingBuf.write(token.text);
-          emit(
-            state.copyWith(
-              soilThinkingContent: thinkingBuf.toString(),
-              isSoilThinking: true,
-            ),
-          );
-          continue;
-        }
-
-        var chunk = token.text;
-        if (!inThinkTag && chunk.contains('<think>')) {
-          final parts = chunk.split('<think>');
-          cleanBuf.write(parts.first);
-          if (parts.length > 1) thinkingBuf.write(parts[1]);
-          inThinkTag = true;
-          emit(
-            state.copyWith(
-              soilStreamContent: cleanBuf.toString(),
-              soilThinkingContent: thinkingBuf.toString(),
-              isSoilThinking: true,
-            ),
-          );
-          continue;
-        }
-        if (inThinkTag) {
-          if (chunk.contains('</think>')) {
-            final parts = chunk.split('</think>');
-            thinkingBuf.write(parts.first);
-            if (parts.length > 1) cleanBuf.write(parts[1]);
-            inThinkTag = false;
-            emit(
-              state.copyWith(
-                soilStreamContent: cleanBuf.toString(),
-                soilThinkingContent: thinkingBuf.toString(),
-                isSoilThinking: false,
-              ),
-            );
-          } else {
-            thinkingBuf.write(chunk);
-            emit(
-              state.copyWith(
-                soilThinkingContent: thinkingBuf.toString(),
-                isSoilThinking: true,
-              ),
-            );
+      var clean = '';
+      try {
+        await _soilRun.run(_api.streamSse('/classify-soil', body: payload), (ev) {
+          if (isClosed || ev.error != null) return; // errors are skipped, as on the web
+          if (ev.reasoning != null && ev.reasoning!.isNotEmpty) {
+            emit(state.copyWith(soilThinking: state.soilThinking + ev.reasoning!));
+          } else if (ev.content != null && ev.content!.isNotEmpty) {
+            clean += ev.content!;
+            emit(state.copyWith(soilStream: state.soilStream + ev.content!, isSoilThinking: false));
           }
-          continue;
-        }
-
-        cleanBuf.write(chunk);
-        emit(
-          state.copyWith(
-            soilStreamContent: cleanBuf.toString(),
-            isSoilThinking: false,
-          ),
-        );
+        });
+      } catch (e) {
+        throw AppException(_connectError(e));
       }
-
       if (isClosed) return;
-      final detectedSoil = cleanBuf.toString().trim();
-      final extractedType = detectedSoil.length > 50
-          ? detectedSoil.substring(0, 50).trim()
-          : detectedSoil;
+      emit(state.copyWith(isSoilComplete: true, isSoilThinking: false));
 
-      emit(
-        state.copyWith(
-          soilState: LoadState.loaded,
-          soilType: extractedType,
-          isSoilThinking: false,
-          isSoilComplete: true,
-        ),
-      );
+      // Structured classification for the report (`stream: false`).
+      Map<String, dynamic>? structured;
+      try {
+        final res = await _api.post('/classify-soil', body: {...payload, 'stream': false});
+        if (res is Map && res['soil_type'] != null && '${res['soil_type']}'.isNotEmpty) {
+          final conf = (res['confidence'] is num)
+              ? (res['confidence'] as num).toDouble()
+              : double.tryParse('${res['confidence']}') ?? 0;
+          if (conf > 0) structured = {'soil_type': '${res['soil_type']}'.trim(), 'confidence': conf};
+        }
+      } catch (_) {}
+      final trimmed = clean.trim();
+      final soil = structured ??
+          {'soil_type': trimmed.length > 160 ? trimmed.substring(0, 160) : trimmed, 'confidence': 0};
+      if (isClosed) return;
+      emit(state.copyWith(soilType: '${soil['soil_type']}'));
 
-      _auth.onCreditsSpent(5);
-    } on InsufficientCreditsException {
-      if (isClosed) return;
-      emit(state.copyWith(soilState: LoadState.initial));
-    } on AppException catch (e) {
-      if (isClosed) return;
-      emit(state.copyWith(soilState: LoadState.error, error: e.message));
+      String? capped;
+      try {
+        capped = capDataUrl(dataUrl);
+      } catch (_) {}
+      if ('${soil['soil_type']}'.isNotEmpty) {
+        _api.reports.record('soil', {
+          'soil_classification': soil,
+          'soil_input_image_base64': capped,
+          'soil_ai_text': clean,
+        }, lang: lang);
+      }
     } catch (e) {
       if (isClosed) return;
-      emit(
-        state.copyWith(
-          soilState: LoadState.error,
-          error: 'Soil classification failed: $e',
-        ),
-      );
+      emit(state.withAlert('Error: ${e is AppException ? e.message : e}'));
+    } finally {
+      if (!isClosed) emit(state.copyWith(loadingSoil: false, isSoilThinking: false));
     }
   }
 
-  void clearSoil() {
-    emit(
-      state.copyWith(
-        soilState: LoadState.initial,
-        soilType: '',
-        soilStreamContent: '',
-        soilThinkingContent: '',
-        isSoilThinking: false,
-        isSoilComplete: false,
-      ),
-    );
-  }
+  /// "Clear": drop the photo and the detected soil type.
+  void clearSoil() => emit(state.copyWith(soilType: ''));
 
+  /// Soil panel "New analysis".
+  void resetSoilStream() => emit(state.copyWith(soilStream: '', soilThinking: '', isSoilComplete: false));
+
+  /// `handleRecommendation`.
   Future<void> recommend({
-    required double n,
-    required double p,
-    required double k,
-    required double temperature,
-    required double humidity,
-    required double ph,
-    required double rainfall,
-    required String soilType,
+    required Map<String, num> inputs,
+    required Map<String, dynamic> context,
     required String lang,
-    AnalysisContext? context,
   }) async {
-    final uid = _auth.state.userId;
-    if (uid == null) return;
-
-    emit(
-      state.copyWith(
-        recState: LoadState.loading,
-        streaming: true,
-        isThinking: true,
-        aiReport: '',
-        thinking: '',
-        error: null,
-      ),
-    );
-
-    final answerBuf = StringBuffer();
-    final thinkingBuf = StringBuffer();
-    var inThinkTag = false;
-
+    if (state.loadingCrops) return;
+    final soil = state.soilType.isNotEmpty
+        ? state.soilType
+        : ('${context['soilType'] ?? ''}'.isNotEmpty ? '${context['soilType']}' : 'Not specified');
+    emit(state.copyWith(
+      loadingCrops: true,
+      isStreaming: true,
+      isThinking: true,
+      stream: '',
+      thinking: '',
+      isComplete: false,
+      hasError: false,
+    ));
+    final water = num.tryParse('${context['waterQuantity'] ?? ''}');
+    final payload = <String, dynamic>{
+      'user_id': _api.userId,
+      'N': inputs['N'],
+      'P': inputs['P'],
+      'K': inputs['K'],
+      'temperature': inputs['temp'],
+      'humidity': inputs['hum'],
+      'ph': inputs['ph'],
+      'rainfall': (water != null && water != 0) ? water.truncate() : 100,
+      'soil_type': soil,
+      'lang': lang,
+      'stream': true,
+      'context': context,
+    };
+    var full = '';
+    String? streamErr;
     try {
-      final payload = {
-        'user_id': uid,
-        'N': n,
-        'P': p,
-        'K': k,
-        'temperature': temperature,
-        'humidity': humidity,
-        'ph': ph,
-        'rainfall': rainfall.toInt(),
-        'soil_type': soilType.isNotEmpty ? soilType : 'Not specified',
-        'lang': lang,
-        'stream': true,
-        if (context != null && !context.isEmpty) 'context': context.toJson(),
-      };
-
-      final stream = _api.streamChatTokens('/recommend-crops', body: payload);
-
-      await for (final token in stream) {
-        if (isClosed) return;
-
-        if (token.isReasoning) {
-          thinkingBuf.write(token.text);
-          emit(
-            state.copyWith(thinking: thinkingBuf.toString(), isThinking: true),
-          );
-          continue;
-        }
-
-        var chunk = token.text;
-        if (!inThinkTag && chunk.contains('<think>')) {
-          final parts = chunk.split('<think>');
-          answerBuf.write(parts.first);
-          if (parts.length > 1) thinkingBuf.write(parts[1]);
-          inThinkTag = true;
-          emit(
-            state.copyWith(
-              aiReport: answerBuf.toString(),
-              thinking: thinkingBuf.toString(),
-              isThinking: true,
-            ),
-          );
-          continue;
-        }
-        if (inThinkTag) {
-          if (chunk.contains('</think>')) {
-            final parts = chunk.split('</think>');
-            thinkingBuf.write(parts.first);
-            if (parts.length > 1) answerBuf.write(parts[1]);
-            inThinkTag = false;
-            emit(
-              state.copyWith(
-                aiReport: answerBuf.toString(),
-                thinking: thinkingBuf.toString(),
-                isThinking: false,
-              ),
-            );
-          } else {
-            thinkingBuf.write(chunk);
-            emit(
-              state.copyWith(
-                thinking: thinkingBuf.toString(),
-                isThinking: true,
-              ),
-            );
+      try {
+        await _recRun.run(_api.streamSse('/recommend-crops', body: payload), (ev) {
+          if (isClosed) return;
+          if (ev.error != null) {
+            final msg = ev.error!.isEmpty ? 'AI stream error' : ev.error!;
+            streamErr = msg.length > 200 ? msg.substring(0, 200) : msg;
+            emit(state.copyWith(hasError: true, errorMessage: ev.error));
+          } else if (ev.reasoning != null && ev.reasoning!.isNotEmpty) {
+            emit(state.copyWith(thinking: state.thinking + ev.reasoning!));
+          } else if (ev.content != null && ev.content!.isNotEmpty) {
+            full += ev.content!;
+            emit(state.copyWith(stream: state.stream + ev.content!));
           }
-          continue;
-        }
-
-        answerBuf.write(chunk);
-        emit(state.copyWith(aiReport: answerBuf.toString(), isThinking: false));
+        });
+      } catch (e) {
+        throw AppException(_connectError(e));
       }
-
       if (isClosed) return;
-      emit(
-        state.copyWith(
-          recState: LoadState.loaded,
-          streaming: false,
-          isThinking: false,
-        ),
-      );
-
-      _auth.onCreditsSpent(5);
-    } on InsufficientCreditsException {
-      if (isClosed) return;
-      emit(state.copyWith(recState: LoadState.initial, streaming: false));
-    } on AppException catch (e) {
-      if (isClosed) return;
-      emit(
-        state.copyWith(
-          recState: LoadState.error,
-          streaming: false,
-          error: e.message,
-        ),
-      );
+      emit(state.copyWith(isComplete: true, isThinking: false));
+      if (streamErr == null && full.trim().isNotEmpty) {
+        _api.reports.record('crop', {
+          'crop_inputs': payload,
+          'crop_recommendations': [for (final r in parseCropRecommendations(full)) r.toJson()],
+          'crop_ai_text': full,
+        }, lang: lang);
+      }
     } catch (e) {
       if (isClosed) return;
-      emit(
-        state.copyWith(
-          recState: LoadState.error,
-          streaming: false,
-          error: 'Recommendation request failed: $e',
-        ),
-      );
+      emit(state.copyWith(hasError: true, errorMessage: e is AppException ? e.message : '$e'));
+    } finally {
+      if (!isClosed) emit(state.copyWith(loadingCrops: false, isStreaming: false));
     }
   }
 
-  void resetAnalysis() {
-    emit(
-      state.copyWith(
-        recState: LoadState.initial,
-        aiReport: '',
-        thinking: '',
-        isThinking: false,
-        streaming: false,
-        error: null,
-      ),
-    );
+  /// Result panel "New analysis".
+  void resetAnalysis() => emit(state.copyWith(stream: '', thinking: '', isComplete: false));
+
+  /// Language switch after completion: re-translate the answer and thinking.
+  Future<void> retranslate(String lang) async {
+    if (!state.isComplete || state.stream.isEmpty || state.isStreaming) return;
+    final src = state.stream;
+    final srcThinking = state.thinking;
+    emit(state.copyWith(isStreaming: true));
+    final translated = await TextTranslator.translate(src, lang);
+    final thinking = srcThinking.isEmpty ? '' : await TextTranslator.translate(srcThinking, lang);
+    if (isClosed) return;
+    emit(state.copyWith(
+      stream: state.stream == src ? translated : null,
+      thinking: state.thinking == srcThinking ? thinking : null,
+      isStreaming: false,
+    ));
+  }
+
+  @override
+  Future<void> close() {
+    _soilRun.cancel();
+    _recRun.cancel();
+    return super.close();
   }
 }

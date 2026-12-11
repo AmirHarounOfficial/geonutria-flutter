@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geonutria_mobile/features/report/export_report_builder.dart';
 import 'package:geonutria_mobile/features/report/report_store.dart';
 
 void main() {
@@ -141,5 +142,32 @@ void main() {
     expect(store.available('ar'), isEmpty);
     store.useUser(8);
     expect(store.available('en'), isEmpty);
+  });
+  test('commitModule records data and failed runs are not exportable', () {
+    final store = ReportStore()..useUser(7);
+    store.commitModule('accounting', {
+      'accounting_summary': {'total_revenue': 10, 'total_expenses': 0},
+    });
+    store.commitModule('leaf', {'leaf_diagnosis': {'diagnosis': ''}}, ok: false);
+    final data = {...store.data, 'module_runs': store.moduleRuns};
+    final has = exportHasData(data);
+    expect(has['accounting'], isTrue);
+    expect(has['leaf'], isFalse);
+    expect(store.available('en'), {'accounting'});
+  });
+  test('Image budget drops old satellite tiles before primary evidence', () {
+    final big = 'data:image/jpeg;base64,${'A' * 4000}';
+    final result = enforceImageBudget({
+      'satellite_data': {
+        'new_rgb': {'map': big},
+        'old_ndvi': {'map': big},
+      },
+      'device_imagery': [
+        {'image_base64': big},
+      ],
+    }, maxBytes: 6000);
+    expect(result.dropped, ['satellite:old_ndvi']);
+    expect(result.payload['satellite_data']['new_rgb']['map'], big);
+    expect(result.payload['satellite_data']['old_ndvi']['unavailable'], isTrue);
   });
 }

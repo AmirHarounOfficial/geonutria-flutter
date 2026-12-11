@@ -1,511 +1,837 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
 
-import '../../../core/localization/app_localizations.dart';
-import '../../../core/network/api_client.dart';
-import '../../../core/widgets/status_views.dart';
+import '../../../core/config/app_themes.dart';
+import '../../../core/localization/web_t.dart';
+import '../../../core/utils/translate.dart';
+import '../../../core/widgets/diagnostics_panel.dart';
 import '../../dashboard/bloc/history_cubit.dart' show LoadState;
-import '../../farm_context/farm_hierarchy_cubit.dart';
 import '../bloc/control_cubit.dart';
-import '../data/control_models.dart';
-import '../data/control_repository.dart';
-import 'widgets/actuator_tile.dart';
-import 'widgets/schedule_editor_sheet.dart';
-import 'widgets/schedules_card.dart' show describeSchedule;
+import 'widgets/actuator_card.dart';
+import 'widgets/automation_timer.dart' show kRose;
+import 'widgets/irrigation_plan_sheet.dart';
+import 'widgets/schedule_builder_sheet.dart';
+import 'widgets/schedule_item.dart';
 
-/// Dedicated Farm Control & Automation screen mirroring the web `ControlAutomationView.js`.
-/// Provides:
-/// 1. Manual Actuator Control grid (Pumps, LED, RGB, Valves, Fans) with animated toggles,
-///    duration countdowns, and color pickers.
-/// 2. Automation Schedules & Threshold Triggers management.
-/// 3. AI Automation Advisor generating optimal schedules from farm sensors and weather.
-class ControlScreen extends StatelessWidget {
+/// Control tab: port of web `views/ControlAutomationView.js`.
+///
+/// Two panels (manual | automation), the "Smart irrigation (ET₀)" planner,
+/// live automation timers, the rule builder and AI-suggested schedules.
+class ControlScreen extends StatefulWidget {
   const ControlScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 3,
-      child: Scaffold(
-        appBar: PreferredSize(
-          preferredSize: Size.fromHeight(48),
-          child: Container(
-            color: Theme.of(context).colorScheme.surface,
-            child: TabBar(
-              isScrollable: false,
-              indicatorColor: Color(0xFFC47A2C),
-              labelColor: Color(0xFFC47A2C),
-              unselectedLabelColor: Theme.of(
-                context,
-              ).colorScheme.onSurfaceVariant,
-              tabs: [
-                Tab(
-                  icon: Icon(Icons.bolt, size: 18),
-                  text: context.tr('nav_control'),
-                ),
-                Tab(
-                  icon: Icon(Icons.schedule, size: 18),
-                  text: context.tr('automations'),
-                ),
-                Tab(
-                  icon: Icon(Icons.auto_awesome, size: 18),
-                  text: context.tr('ai_advisor'),
-                ),
-              ],
-            ),
-          ),
-        ),
-        body: TabBarView(
-          children: [
-            _ActuatorsTab(),
-            _SchedulesTab(),
-            _AiAdvisorTab(key: ValueKey(context.locale.languageCode)),
-          ],
-        ),
-      ),
-    );
-  }
+  State<ControlScreen> createState() => _ControlScreenState();
 }
 
-// =============================================================================
-// TAB 1: ACTUATORS GRID
-// =============================================================================
-class _ActuatorsTab extends StatelessWidget {
-  const _ActuatorsTab();
+class _ControlScreenState extends State<ControlScreen> {
+  String _panel = 'manual';
+
+  // Web `displayExplanation`: the parsed explanation, re-translated when the
+  // language changes.
+  String _displayExplanation = '';
+  String _translatedFrom = '';
+  String _translatedLang = '';
+  int _translateSeq = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _retranslate(context.read<ControlCubit>().state.parsedExplanation);
+  }
+
+  void _retranslate(String explanation) {
+    final lang = context.isArabic ? 'ar' : 'en';
+    if (explanation == _translatedFrom && lang == _translatedLang) return;
+    _translatedFrom = explanation;
+    _translatedLang = lang;
+    final seq = ++_translateSeq;
+    if (explanation.isEmpty) {
+      if (_displayExplanation.isNotEmpty) {
+        setState(() => _displayExplanation = '');
+      }
+      return;
+    }
+    TextTranslator.translate(explanation, lang).then((t) {
+      if (mounted && seq == _translateSeq) {
+        setState(() => _displayExplanation = t);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    return BlocBuilder<ControlCubit, ControlState>(
+    return BlocConsumer<ControlCubit, ControlState>(
+      listenWhen: (a, b) => a.parsedExplanation != b.parsedExplanation,
+      listener: (context, s) => _retranslate(s.parsedExplanation),
       builder: (context, state) {
-        if (state.state == LoadState.loading && state.actuators.isEmpty) {
-          return LoadingView();
-        }
-
-        if (state.actuators.isEmpty) {
-          return EmptyView(
-            message: state.error ?? context.tr('no_data'),
-            icon: Icons.power_off,
+        final scheme = Theme.of(context).colorScheme;
+        final palette = context.palette;
+        if (state.state == LoadState.initial ||
+            state.state == LoadState.loading) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: palette.accent,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '${context.wt('control.title')}...',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: scheme.onSurface.withValues(alpha: 0.55),
+                  ),
+                ),
+              ],
+            ),
           );
         }
 
-        return RefreshIndicator(
-          onRefresh: () => context.read<ControlCubit>().load(),
-          child: ListView(
-            padding: EdgeInsets.all(16),
-            children: [
-              Text(
-                context.tr('quick_controls'),
-                style: Theme.of(
-                  context,
-                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              SizedBox(height: 4),
-              Text(
-                context.ui(
-                  'Live relay and device telemetry with real-time feedback.',
-                ),
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: Colors.grey),
-              ),
-              SizedBox(height: 16),
-              GridView.builder(
-                shrinkWrap: true,
-                physics: NeverScrollableScrollPhysics(),
-                itemCount: state.actuators.length,
-                gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 220,
-                  mainAxisExtent: 170,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
-                ),
-                itemBuilder: (ctx, i) => ActuatorTile(
-                  key: ValueKey(state.actuators[i].id),
-                  actuator: state.actuators[i],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-// =============================================================================
-// TAB 2: SCHEDULES & THRESHOLD RULES
-// =============================================================================
-class _SchedulesTab extends StatelessWidget {
-  const _SchedulesTab();
-
-  @override
-  Widget build(BuildContext context) {
-    return BlocBuilder<ControlCubit, ControlState>(
-      builder: (context, state) {
-        return Scaffold(
-          floatingActionButton: FloatingActionButton.extended(
-            onPressed: () => openScheduleEditor(context, null),
-            icon: Icon(Icons.add),
-            label: Text(context.tr('add_rule')),
-            backgroundColor: Color(0xFFC47A2C),
-            foregroundColor: Colors.white,
-          ),
-          body: RefreshIndicator(
-            onRefresh: () => context.read<ControlCubit>().load(),
-            child: state.schedules.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.schedule,
-                            size: 64,
-                            color: Colors.grey.withValues(alpha: 0.5),
-                          ),
-                          SizedBox(height: 16),
-                          Text(
-                            context.tr('automations_empty'),
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          SizedBox(height: 16),
-                          FilledButton.icon(
-                            onPressed: () => openScheduleEditor(context, null),
-                            icon: Icon(Icons.add),
-                            label: Text(context.tr('add_rule')),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : ListView.separated(
-                    padding: EdgeInsets.fromLTRB(16, 16, 16, 80),
-                    itemCount: state.schedules.length,
-                    separatorBuilder: (_, _) => SizedBox(height: 10),
-                    itemBuilder: (ctx, i) {
-                      final schedule = state.schedules[i];
-                      return _ScheduleCard(schedule: schedule);
-                    },
-                  ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _ScheduleCard extends StatelessWidget {
-  const _ScheduleCard({required this.schedule});
-
-  final Schedule schedule;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final active = schedule.isActive;
-    final isThreshold = schedule.triggerType == TriggerType.threshold;
-
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: active
-              ? Color(0xFFC47A2C).withValues(alpha: 0.3)
-              : theme.colorScheme.outlineVariant.withValues(alpha: 0.2),
-        ),
-      ),
-      child: Padding(
-        padding: EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
           children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  backgroundColor: isThreshold
-                      ? Colors.teal.withValues(alpha: 0.15)
-                      : Colors.amber.withValues(alpha: 0.15),
-                  child: Icon(
-                    isThreshold ? Icons.sensors : Icons.access_time,
-                    color: isThreshold ? Colors.teal : Colors.amber[800],
-                    size: 20,
-                  ),
-                ),
-                SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        schedule.name?.isNotEmpty == true
-                            ? schedule.name!
-                            : 'Rule ${schedule.id ?? ''}',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      Text(
-                        schedule.actuatorName ??
-                            'Actuator #${schedule.actuatorId}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Switch(
-                  value: active,
-                  activeThumbColor: Color(0xFFC47A2C),
-                  onChanged: schedule.id == null
-                      ? null
-                      : (_) => context.read<ControlCubit>().toggleSchedule(
-                          schedule.id!,
-                        ),
-                ),
-              ],
+            _header(context),
+            const SizedBox(height: 24),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 300),
+              child: _panel == 'manual'
+                  ? _ManualPanel(key: const ValueKey('manual'), state: state)
+                  : _AutomationPanel(
+                      key: const ValueKey('automation'),
+                      state: state,
+                      displayExplanation: _displayExplanation,
+                    ),
             ),
-            Divider(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    describeSchedule(schedule, context: context),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _header(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final palette = context.palette;
+    final ar = context.isArabic;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.bolt, size: 24, color: palette.accent),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                context.wt('control.title'),
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.3,
                 ),
-                IconButton(
-                  icon: Icon(Icons.edit_outlined, size: 20),
-                  onPressed: () => openScheduleEditor(context, schedule),
-                  tooltip: context.tr('edit'),
-                ),
-                if (schedule.id != null)
-                  IconButton(
-                    icon: Icon(
-                      Icons.delete_outline,
-                      size: 20,
-                      color: Colors.redAccent,
-                    ),
-                    onPressed: () => _confirmDelete(context),
-                    tooltip: context.tr('delete'),
-                  ),
-              ],
+              ),
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  void _confirmDelete(BuildContext context) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(context.tr('delete')),
-        content: Text(
-          context.ui(
-            'Are you sure you want to remove this automation schedule?',
+        const SizedBox(height: 4),
+        Text(
+          context.wt('control.smartScheduleDesc'),
+          style: TextStyle(
+            fontSize: 13.5,
+            color: scheme.onSurface.withValues(alpha: 0.6),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(context.tr('cancel')),
+        const SizedBox(height: 16),
+        SizedBox(
+          height: 44,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              gradient: LinearGradient(
+                colors: [const Color(0xFF0284C7), palette.night],
+              ),
+            ),
+            child: TextButton.icon(
+              onPressed: () => openIrrigationPlan(context),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: const Icon(Icons.water_drop_outlined, size: 16),
+              label: Text(
+                ar ? 'خطة ري ذكية (ET₀)' : 'Smart irrigation (ET₀)',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
-            onPressed: () {
-              Navigator.pop(ctx);
-              context.read<ControlCubit>().deleteSchedule(schedule.id!);
-            },
-            child: Text(context.tr('delete')),
+        ),
+        const SizedBox(height: 16),
+        // Panel switcher: two equal halves, short labels on phones.
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: scheme.surface.withValues(alpha: 0.6),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: scheme.onSurface.withValues(alpha: 0.1)),
           ),
-        ],
+          child: Row(
+            children: [
+              _panelButton(
+                'manual',
+                Icons.power_settings_new,
+                context.wt('control.manualControl'),
+              ),
+              const SizedBox(width: 4),
+              _panelButton(
+                'automation',
+                Icons.psychology_outlined,
+                ar ? 'الجدولة الذكية' : 'Smart schedule',
+                semantics: context.wt('control.aiAutomation'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _panelButton(
+    String id,
+    IconData icon,
+    String label, {
+    String? semantics,
+  }) {
+    final selected = _panel == id;
+    final accent = context.palette.accent;
+    final muted = Theme.of(
+      context,
+    ).colorScheme.onSurface.withValues(alpha: 0.6);
+    return Expanded(
+      child: Semantics(
+        selected: selected,
+        label: semantics,
+        button: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() => _panel = id),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: selected ? accent.withValues(alpha: 0.1) : null,
+              borderRadius: BorderRadius.circular(8),
+              border: selected
+                  ? Border(bottom: BorderSide(color: accent, width: 2))
+                  : null,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 15, color: selected ? accent : muted),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: selected ? accent : muted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 }
 
-// =============================================================================
-// TAB 3: AI AUTOMATION ADVISOR
-// =============================================================================
-class _AiAdvisorTab extends StatefulWidget {
-  const _AiAdvisorTab({super.key});
+// ═════════════════════════════════════════════════════════════════════════════
+// MANUAL CONTROL PANEL
+// ═════════════════════════════════════════════════════════════════════════════
+class _ManualPanel extends StatelessWidget {
+  const _ManualPanel({super.key, required this.state});
 
-  @override
-  State<_AiAdvisorTab> createState() => _AiAdvisorTabState();
-}
-
-class _AiAdvisorTabState extends State<_AiAdvisorTab> {
-  bool _streaming = false;
-  final StringBuffer _advisorOutput = StringBuffer();
-  String? _errorMessage;
-
-  Future<void> _generateAdvice() async {
-    setState(() {
-      _streaming = true;
-      _errorMessage = null;
-      _advisorOutput.clear();
-    });
-
-    try {
-      final repo = ControlRepository(context.read<ApiClient>());
-      final farmState = context.read<FarmHierarchyCubit>().state;
-      final lang = context.locale.languageCode == 'ar' ? 'ar' : 'en';
-
-      final stream = repo.suggestAutomationStream(
-        farmId: farmState.selectedFarmId,
-        lang: lang,
-      );
-
-      await for (final token in stream) {
-        if (!mounted) return;
-        setState(() {
-          if (!token.isReasoning) _advisorOutput.write(token.text);
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Failed to generate automation advice: $e';
-      });
-    } finally {
-      if (mounted) {
-        setState(() {
-          _streaming = false;
-        });
-      }
-    }
-  }
+  final ControlState state;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final hasContent = _advisorOutput.isNotEmpty;
-
-    return ListView(
-      padding: EdgeInsets.all(16),
+    final cubit = context.read<ControlCubit>();
+    final scheme = Theme.of(context).colorScheme;
+    final auto = state.automation;
+    final rules = auto?.rulesByActuator ?? const {};
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Card(
-          elevation: 2,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+        if (state.actuators.isEmpty)
+          Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(48),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.bolt,
+                    size: 48,
+                    color: scheme.onSurface.withValues(alpha: 0.15),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    context.wt('control.noActuators'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: scheme.onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          for (final a in state.actuators) ...[
+            ActuatorCard(
+              key: ValueKey(a.id),
+              actuator: a,
+              isOn: state.isOn(a),
+              automation: auto?.actuators['${a.id}'],
+              rules: rules[a.id] ?? const [],
+            ),
+            const SizedBox(height: 16),
+          ],
+        const SizedBox(height: 4),
+        Center(
+          child: TextButton.icon(
+            onPressed: () {
+              cubit.fetchActuators();
+              cubit.fetchStates();
+            },
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 44),
+              foregroundColor: scheme.onSurface.withValues(alpha: 0.7),
+            ),
+            icon: const Icon(Icons.refresh, size: 16),
+            label: Text(
+              context.wt('dashboard.refresh'),
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// AI AUTOMATION PANEL
+// ═════════════════════════════════════════════════════════════════════════════
+class _AutomationPanel extends StatelessWidget {
+  const _AutomationPanel({
+    super.key,
+    required this.state,
+    required this.displayExplanation,
+  });
+
+  final ControlState state;
+  final String displayExplanation;
+
+  @override
+  Widget build(BuildContext context) {
+    final cubit = context.read<ControlCubit>();
+    final palette = context.palette;
+    final scheme = Theme.of(context).colorScheme;
+    final ar = context.isArabic;
+    final muted = scheme.onSurface.withValues(alpha: 0.55);
+    final canGenerate = !state.suggesting && state.actuators.isNotEmpty;
+    final statusById = state.automation?.byId ?? const {};
+    final newRule = context
+        .wt('control.newRule')
+        .replaceFirst(RegExp(r'^\+\s*'), '');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // ── Generate AI schedule ─────────────────────────────────────────
+        Card(
+          margin: EdgeInsets.zero,
           child: Padding(
-            padding: EdgeInsets.all(16),
+            padding: const EdgeInsets.all(20),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
                   children: [
-                    CircleAvatar(
-                      backgroundColor: Color(0xFFC47A2C),
-                      child: Icon(Icons.psychology, color: Colors.white),
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(16),
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            palette.accent.withValues(alpha: 0.2),
+                            const Color(0xFF8B5CF6).withValues(alpha: 0.2),
+                          ],
+                        ),
+                      ),
+                      child: Icon(
+                        Icons.auto_awesome,
+                        size: 22,
+                        color: palette.accent,
+                      ),
                     ),
-                    SizedBox(width: 12),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            context.ui('Autonomous Agronomy Engine'),
-                            style: theme.textTheme.titleMedium?.copyWith(
+                            context.wt('control.generateSchedule'),
+                            style: const TextStyle(
+                              fontSize: 14,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
+                          const SizedBox(height: 2),
                           Text(
-                            context.ui(
-                              'Generates science-backed pump & lighting schedules using live IoT telemetry.',
-                            ),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: Colors.grey,
-                            ),
+                            context.wt('control.smartScheduleDesc'),
+                            style: TextStyle(fontSize: 11, color: muted),
                           ),
                         ],
                       ),
                     ),
                   ],
                 ),
-                SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: _streaming ? null : _generateAdvice,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Color(0xFFC47A2C),
-                    minimumSize: Size.fromHeight(48),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  icon: _streaming
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            color: Colors.white,
-                            strokeWidth: 2,
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: 48,
+                  child: Opacity(
+                    opacity: canGenerate ? 1 : 0.5,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        gradient: LinearGradient(
+                          colors: [palette.accent, palette.accentStrong],
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: palette.accent.withValues(alpha: 0.3),
+                            blurRadius: 16,
+                            offset: const Offset(0, 4),
                           ),
-                        )
-                      : Icon(Icons.auto_awesome),
-                  label: Text(
-                    context.ui(
-                      _streaming
-                          ? 'Analyzing Farm Conditions…'
-                          : 'Generate AI Automation Plan',
+                        ],
+                      ),
+                      child: TextButton.icon(
+                        onPressed: canGenerate ? cubit.generateSchedule : null,
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          disabledForegroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: state.suggesting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.psychology_outlined, size: 16),
+                        label: Text(
+                          state.suggesting
+                              ? context.wt('control.generating')
+                              : context.wt('control.generateSchedule'),
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
+                if (state.suggestionError.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: kRose.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: kRose.withValues(alpha: 0.2)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          size: 16,
+                          color: kRose,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            state.suggestionError,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFFE11D48),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         ),
-        if (_errorMessage != null) ...[
-          SizedBox(height: 12),
-          Container(
-            padding: EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.redAccent.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: Colors.redAccent.withValues(alpha: 0.3),
+
+        // ── Diagnostics panel (streamed output) ─────────────────────────
+        if (state.streamContent.isNotEmpty ||
+            state.thinkingContent.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          DiagnosticsPanel(
+            isStreaming: state.suggesting,
+            streamContent: state.streamContent,
+            thinkingContent: state.thinkingContent,
+            isThinking: state.isThinking,
+            isComplete: state.isComplete,
+            hasError: state.suggestionError.isNotEmpty,
+            errorMessage: state.suggestionError,
+            onRetry: cubit.generateSchedule,
+            onNewAnalysis: cubit.clearStream,
+          ),
+        ],
+
+        // ── Suggested rules ─────────────────────────────────────────────
+        if (state.parsedSchedule.isNotEmpty) ...[
+          const SizedBox(height: 24),
+          _SuggestionsCard(
+            state: state,
+            displayExplanation: displayExplanation,
+          ),
+        ],
+
+        // ── Active schedules ────────────────────────────────────────────
+        const SizedBox(height: 24),
+        Row(
+          children: [
+            Icon(Icons.schedule, size: 16, color: muted),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                context.wt('control.activeSchedules').toUpperCase(),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.5,
+                  color: scheme.onSurface.withValues(alpha: 0.6),
+                ),
               ),
             ),
-            child: Row(
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: scheme.onSurface.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Text(
+                '${state.schedules.length}',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  color: muted,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _SoftButton(
+                color: const Color(0xFF0284C7),
+                icon: Icons.water_drop_outlined,
+                label: ar ? 'خطة ري ذكية (ET₀)' : 'Smart irrigation (ET₀)',
+                onTap: () => openIrrigationPlan(context),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _SoftButton(
+                color: palette.accent,
+                icon: Icons.add,
+                label: newRule,
+                onTap: () => openScheduleBuilder(context, null),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        if (state.schedules.isEmpty)
+          Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.edit_calendar_outlined,
+                    size: 36,
+                    color: scheme.onSurface.withValues(alpha: 0.1),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    context.wt('control.noSchedules'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          for (final s in state.schedules) ...[
+            ScheduleItem(
+              key: ValueKey(s.id),
+              schedule: s,
+              statusItem: s.id == null ? null : statusById[s.id],
+            ),
+            const SizedBox(height: 12),
+          ],
+      ],
+    );
+  }
+}
+
+class _SuggestionsCard extends StatelessWidget {
+  const _SuggestionsCard({
+    required this.state,
+    required this.displayExplanation,
+  });
+
+  final ControlState state;
+  final String displayExplanation;
+
+  @override
+  Widget build(BuildContext context) {
+    final cubit = context.read<ControlCubit>();
+    final palette = context.palette;
+    final scheme = Theme.of(context).colorScheme;
+    final ar = context.isArabic;
+    final rules = state.parsedSchedule;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
               children: [
-                Icon(Icons.error_outline, color: Colors.redAccent),
-                SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    _errorMessage!,
-                    style: TextStyle(color: Colors.redAccent),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.edit_calendar_outlined,
+                        size: 16,
+                        color: palette.accent,
+                      ),
+                      Text(
+                        context.wt('control.applySchedule'),
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      ControlChip(
+                        '${rules.length} ${ar ? 'قاعدة' : 'rules'}',
+                        color: palette.accent,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: state.applyingAll ? null : cubit.applyAllSchedules,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: palette.leaf,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: state.applyingAll
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.check, size: 14),
+                  label: Text(
+                    context.wt('control.applyAll'),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
             ),
-          ),
-        ],
-        if (hasContent) ...[
-          SizedBox(height: 16),
-          Card(
-            elevation: 1,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: MarkdownBody(
-                data: _advisorOutput.toString(),
-                styleSheet: MarkdownStyleSheet.fromTheme(theme),
+            const SizedBox(height: 16),
+            for (final rule in rules) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: scheme.onSurface.withValues(alpha: 0.05),
+                  ),
+                  color: scheme.onSurface.withValues(alpha: 0.02),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: palette.accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${rule['schedule_name'] ?? ''}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              ControlChip(
+                                describeTrigger(
+                                  context,
+                                  triggerType: rule['trigger_type']?.toString(),
+                                  cronExpression: rule['cron_expression'],
+                                  thresholdConfig: rule['threshold_config'],
+                                ),
+                                color: scheme.onSurface,
+                                bg: scheme.onSurface.withValues(alpha: 0.05),
+                              ),
+                              ControlChip(
+                                _actionText(context, rule['action_payload']),
+                                color: palette.leaf,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ),
-        ],
-      ],
+              const SizedBox(height: 12),
+            ],
+            if (displayExplanation.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                context.wt('control.aiExplanation'),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: palette.accent,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                displayExplanation,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.6,
+                  color: scheme.onSurface.withValues(alpha: 0.7),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
+
+  String _actionText(BuildContext context, dynamic payload) {
+    final p = payload is Map ? payload : const {};
+    final base = describeAction(context, p['action']);
+    final d = p['duration_minutes'];
+    final has = d != null && d != 0 && d != '' && d != false;
+    return has
+        ? '$base · ${jsNum(d)} ${context.isArabic ? 'دقيقة' : 'min'}'
+        : base;
+  }
+}
+
+class _SoftButton extends StatelessWidget {
+  const _SoftButton({
+    required this.color,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final Color color;
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    onPressed: onTap,
+    style: TextButton.styleFrom(
+      backgroundColor: color.withValues(alpha: 0.1),
+      foregroundColor: color,
+      minimumSize: const Size(0, 44),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    ),
+    icon: Icon(icon, size: 14),
+    label: Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+    ),
+  );
 }

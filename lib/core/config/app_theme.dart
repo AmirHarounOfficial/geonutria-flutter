@@ -1,36 +1,39 @@
 import 'package:flutter/material.dart';
 
-import 'app_colors.dart';
+import 'app_themes.dart';
 
-/// Light & dark themes for the app, built around the GeoNutria palette.
+/// Material themes built from the web palettes ([appPalettes]).
 class AppTheme {
   AppTheme._();
 
-  static ThemeData get light {
+  static ThemeData light([String id = defaultLightTheme]) {
+    final p = paletteById(id).dark ? paletteById(defaultLightTheme) : paletteById(id);
     final scheme = ColorScheme.fromSeed(
-      seedColor: AppColors.primary,
-      primary: AppColors.primary,
-      secondary: AppColors.secondary,
+      seedColor: p.accent,
+      primary: p.accent,
+      secondary: p.leaf,
       brightness: Brightness.light,
-    );
-    return _base(scheme, AppColors.cream, AppColors.lightSurface);
+    ).copyWith(onSurface: p.ink, surface: Colors.white);
+    return _base(scheme, p.sand, Colors.white, p);
   }
 
-  static ThemeData get dark {
+  static ThemeData dark([String id = defaultDarkTheme]) {
+    final p = paletteById(id).dark ? paletteById(id) : paletteById(defaultDarkTheme);
     final scheme = ColorScheme.fromSeed(
-      seedColor: AppColors.primary,
-      primary: AppColors.primary,
-      secondary: AppColors.secondary,
+      seedColor: p.accent,
+      primary: p.accent,
+      secondary: p.leaf,
       brightness: Brightness.dark,
-    );
-    return _base(scheme, AppColors.darkBg, AppColors.darkSurface);
+    ).copyWith(surface: p.panel);
+    return _base(scheme, p.night, p.panel, p);
   }
 
-  static ThemeData _base(ColorScheme scheme, Color bg, Color surface) {
+  static ThemeData _base(ColorScheme scheme, Color bg, Color surface, AppPalette p) {
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: bg,
+      extensions: [GnColors(p)],
       appBarTheme: AppBarTheme(
         backgroundColor: surface,
         foregroundColor: scheme.onSurface,
@@ -56,27 +59,22 @@ class AppTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: AppColors.primary, width: 2),
+          borderSide: BorderSide(color: p.accent, width: 2),
         ),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: AppColors.primary,
+          backgroundColor: p.accent,
           foregroundColor: Colors.white,
           minimumSize: const Size.fromHeight(52),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           minimumSize: const Size.fromHeight(52),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
       ),
       chipTheme: ChipThemeData(

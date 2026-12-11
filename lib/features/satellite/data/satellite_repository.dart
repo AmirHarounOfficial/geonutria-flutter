@@ -1,44 +1,33 @@
-import '../../../core/network/api_client.dart';
-import 'satellite_models.dart';
+import 'dart:typed_data';
 
-/// Wraps `POST /satellite-analysis` (costs 5 credits). Accepts either a point
-/// (lat/lon + radius) or a polygon (list of [lat, lon] pairs).
+import 'package:dio/dio.dart';
+
+import '../../../core/network/api_client.dart';
+import '../../../core/utils/image_guards.dart';
+
+/// `POST /satellite-analysis` and `POST /count-palm-trees` (web SatelliteView).
 class SatelliteRepository {
   SatelliteRepository(this._api);
 
   final ApiClient _api;
 
-  Future<SatelliteResult> analyze({
-    required int userId,
-    double? lat,
-    double? lon,
-    double radiusKm = 1.0,
-    required String startDate, // YYYY-MM-DD
-    required String endDate,
-    int compareValue = 3,
-    String compareUnit = 'months',
-    List<List<double>>? polygonCoords,
-    int maxCloudCover = 10,
-  }) async {
-    final data = await _api.post(
-      '/satellite-analysis',
-      body: {
-        'lat': lat,
-        'lon': lon,
-        'radius_km': radiusKm,
-        'start_date': startDate,
-        'end_date': endDate,
-        'compare_value': compareValue,
-        'compare_unit': compareUnit,
-        'polygon_coords': polygonCoords,
-        'max_cloud_cover': maxCloudCover,
-        'user_id': userId,
+  /// One analysis attempt; returns the raw JSON (`status`, `rgb`, `indices`, `meta`).
+  Future<Map<String, dynamic>> analyze(Map<String, dynamic> body) async {
+    final data = await _api.post('/satellite-analysis', body: body);
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  /// Multipart `file` + `user_id`; returns the raw JSON (`status`, `palm_count`, `annotated_image`).
+  Future<Map<String, dynamic>> countPalms(Uint8List bytes, String name) async {
+    final mime = sniffImageMime(bytes).split('/');
+    final data = await _api.upload(
+      '/count-palm-trees',
+      files: {
+        'file': MultipartFile.fromBytes(bytes, filename: name.isEmpty ? 'aerial.jpg' : name,
+            contentType: DioMediaType(mime.first, mime.last)),
       },
+      fields: {'user_id': ?_api.userId},
     );
-    final map = (data as Map).cast<String, dynamic>();
-    if (map['status'] == 'error') {
-      throw Exception(map['message'] ?? 'Satellite analysis failed');
-    }
-    return SatelliteResult.fromJson(map);
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
   }
 }

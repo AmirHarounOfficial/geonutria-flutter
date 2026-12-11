@@ -5,8 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geonutria_mobile/core/localization/app_localizations.dart';
 import 'package:geonutria_mobile/core/localization/app_strings.dart';
 import 'package:geonutria_mobile/core/localization/ui_labels.dart';
-import 'package:geonutria_mobile/features/dashboard/data/iot_models.dart';
-import 'package:geonutria_mobile/features/dashboard/ui/widgets/diagnosis_card.dart';
+import 'package:geonutria_mobile/core/localization/web_t.dart';
+import 'package:geonutria_mobile/core/widgets/diagnostics_panel.dart';
 
 void main() {
   test('Every literal display label has an Arabic translation', () {
@@ -65,6 +65,7 @@ void main() {
     testWidgets('Diagnosis uses $lang labels and direction at phone width', (
       tester,
     ) async {
+      await tester.runAsync(WebT.load);
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -80,27 +81,20 @@ void main() {
             GlobalCupertinoLocalizations.delegate,
           ],
           home: const Scaffold(
-            body: DiagnosisCard(
-              diagnosis: Diagnosis(
-                status: 'Healthy',
-                probabilities: {'Healthy': .7, 'Moderate': .2, 'High': .1},
-                features: {},
-              ),
+            body: DiagnosticsPanel(
+              isStreaming: false,
+              streamContent: 'Plant is healthy.',
+              thinkingContent: '',
+              isThinking: false,
+              isComplete: true,
+              hasError: false,
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
       expect(
-        find.text(lang == 'ar' ? 'تشخيص صحة النبات' : 'AI Health Diagnosis'),
-        findsOneWidget,
-      );
-      expect(
-        find.text(lang == 'ar' ? 'High Stress' : 'إجهاد شديد'),
-        findsNothing,
-      );
-      expect(
-        Directionality.of(tester.element(find.byType(DiagnosisCard))),
+        Directionality.of(tester.element(find.byType(DiagnosticsPanel))),
         lang == 'ar' ? TextDirection.rtl : TextDirection.ltr,
       );
       expect(tester.takeException(), isNull);

@@ -1,38 +1,30 @@
 import '../../../core/error/app_exception.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/storage/secure_session.dart';
-import '../../../core/utils/password.dart';
 import 'auth_models.dart';
 
-/// Talks to the backend's auth router (all routes at root, no prefix) and
-/// persists the session via [SecureSession].
+/// The backend auth router (`routers/auth.py`, no prefix). Persists the
+/// signed token via [SecureSession].
 class AuthRepository {
   AuthRepository(this._api, this._session);
 
   final ApiClient _api;
   final SecureSession _session;
 
-  /// `POST /login` — `{ username, password }`.
+  /// `POST /login {username: username.trim(), password}`.
   Future<LoginResult> login(String username, String password) async {
     final data = await _api.post(
       '/login',
-      body: {'username': username, 'password': bcryptSafePassword(password)},
+      body: {'username': username.trim(), 'password': password},
     );
-    final map = _asMap(data);
-    if (map['status'] != 'success') {
-      throw AppException('${map['message'] ?? 'Login failed'}');
-    }
-    final result = LoginResult.fromJson(map);
+    final result = LoginResult.fromJson(_asMap(data));
     await _persist(result);
     return result;
   }
 
-  /// `POST /google-login` — `{ token }`. Either logs in or signals onboarding.
+  /// `POST /google-login {token}` — logs in or asks for onboarding.
   Future<GoogleLoginOutcome> googleLogin(String googleAccessToken) async {
-    final data = await _api.post(
-      '/google-login',
-      body: {'token': googleAccessToken},
-    );
+    final data = await _api.post('/google-login', body: {'token': googleAccessToken});
     final map = _asMap(data);
     if (map['status'] == 'requires_onboarding') {
       return GoogleLoginOutcome.needsOnboarding(GoogleOnboarding.fromJson(map));
@@ -42,72 +34,78 @@ class AuthRepository {
     return GoogleLoginOutcome.loggedIn(result);
   }
 
-  /// `POST /google-register` — completes Google sign-up after onboarding.
+  /// `POST /google-register` — wizard payload + `google_token` + `preferred_lang`.
   Future<LoginResult> googleRegister({
     required String googleToken,
     required RegistrationData data,
   }) async {
     final res = await _api.post(
       '/google-register',
-      body: {
-        'google_token': googleToken,
-        ...data.toJson(includePassword: false),
-      },
+      body: {'google_token': googleToken, ...data.toJson(includeCredentials: false)},
     );
-    final map = _asMap(res);
-    final result = LoginResult.fromJson(map);
+    final result = LoginResult.fromJson(_asMap(res));
     await _persist(result);
     return result;
   }
 
-  /// `POST /register` — sends an OTP to the user's email.
+  /// `POST /register` — returns the server message (an OTP is e-mailed).
   Future<String> register(RegistrationData data) async {
     final res = await _api.post('/register', body: data.toJson());
-    final map = _asMap(res);
-    if (map['status'] != 'success') {
-      throw AppException('${map['message'] ?? 'Registration failed'}');
-    }
-    return '${map['message'] ?? ''}';
+    return '${_asMap(res)['message'] ?? ''}';
   }
 
-  /// `POST /verify-otp` — `{ email, otp_code }`.
+  /// `POST /verify-otp {email, otp_code}`.
   Future<String> verifyOtp(String email, String otpCode) async {
-    final res = await _api.post(
-      '/verify-otp',
-      body: {'email': email, 'otp_code': otpCode},
-    );
-    final map = _asMap(res);
-    if (map['status'] != 'success') {
-      throw AppException('${map['message'] ?? 'Verification failed'}');
-    }
-    return '${map['message'] ?? ''}';
+    final res = await _api.post('/verify-otp', body: {'email': email, 'otp_code': otpCode});
+    return '${_asMap(res)['message'] ?? ''}';
   }
 
-  /// `GET /me?user_id=` — refreshes credits + profile picture.
-  Future<MeInfo> me() async {
-    final res = await _api.get('/me', query: _api.authQuery());
+  /// `POST /resend-otp {email}`.
+  Future<void> resendOtp(String email) =>
+      _api.post('/resend-otp', body: {'email': email.trim()});
+
+  /// `POST /forgot-password {email}`.
+  Future<void> forgotPassword(String email) =>
+      _api.post('/forgot-password', body: {'email': email.trim()});
+
+  /// `POST /reset-password {email, otp_code, new_password}`.
+  Future<void> resetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) => _api.post(
+    '/reset-password',
+    body: {'email': email.trim(), 'otp_code': code, 'new_password': newPassword},
+  );
+
+  /// `GET /me` — the identity of the saved token.
+  Future<LoginResult> me() async {
+    final res = await _api.get('/me');
     final map = _asMap(res);
-    return MeInfo(
-      aiCredits: (map['ai_credits'] as num?)?.toInt() ?? 0,
-      teamCredits: (map['team_credits'] as num?)?.toInt() ?? 0,
-      picture: map['picture'] as String?,
+    return LoginResult.fromJson({...map, 'token': _session.tokenSync ?? ''});
+  }
+
+  /// `GET /credits/balance` → (ai_credits, team_credits).
+  Future<(int, int)> balance() async {
+    final map = _asMap(await _api.get('/credits/balance'));
+    return (
+      (map['ai_credits'] as num?)?.toInt() ?? 0,
+      (map['team_credits'] as num?)?.toInt() ?? 0,
     );
   }
 
-  /// `GET /ai-credits/refresh?user_id=`.
-  Future<int> refreshCredits() async {
-    final res = await _api.get('/ai-credits/refresh', query: _api.authQuery());
-    final map = _asMap(res);
-    return (map['ai_credits'] as num?)?.toInt() ?? 0;
-  }
+  /// `POST /logout-all` — signs out every session of this account.
+  Future<void> logoutEverywhere() => _api.post('/logout-all');
 
   Future<void> logout() async {
     _api.reports.useUser(null);
     await _session.clear();
   }
 
-  Future<void> _persist(LoginResult r) =>
-      _session.save(userId: r.userId, token: r.token, role: r.role);
+  Future<void> _persist(LoginResult r) {
+    if (r.token.isEmpty) throw const AppException('Unexpected server response');
+    return _session.save(userId: r.userId, token: r.token, role: r.role);
+  }
 
   Map<String, dynamic> _asMap(dynamic data) {
     if (data is Map<String, dynamic>) return data;
@@ -116,19 +114,8 @@ class AuthRepository {
   }
 }
 
-/// Lightweight result of `GET /me`.
-class MeInfo {
-  const MeInfo({
-    required this.aiCredits,
-    required this.teamCredits,
-    this.picture,
-  });
-  final int aiCredits;
-  final int teamCredits;
-  final String? picture;
-}
-
-/// Common registration payload shared by `/register` and `/google-register`.
+/// Sign-up payload shared by `/register` and `/google-register`
+/// (`RegisterRequest` / `GoogleRegisterRequest` in server-backend schemas).
 class RegistrationData {
   const RegistrationData({
     required this.firstName,
@@ -137,11 +124,12 @@ class RegistrationData {
     required this.password,
     required this.phoneNumber,
     required this.address,
-    required this.age,
+    required this.dateOfBirth,
     required this.gender,
     this.entityType = 'Individual',
     this.companyName,
     this.farms,
+    this.preferredLang = 'ar',
   });
 
   final String firstName;
@@ -150,23 +138,27 @@ class RegistrationData {
   final String password;
   final String phoneNumber;
   final String address;
-  final int age;
+
+  /// `YYYY-MM-DD`.
+  final String dateOfBirth;
   final String gender;
   final String entityType;
   final String? companyName;
   final List<Map<String, dynamic>>? farms;
+  final String preferredLang;
 
-  Map<String, dynamic> toJson({bool includePassword = true}) => {
+  Map<String, dynamic> toJson({bool includeCredentials = true}) => {
     'first_name': firstName,
     'last_name': lastName,
-    if (includePassword) 'email': email,
-    if (includePassword) 'password': bcryptSafePassword(password),
+    if (includeCredentials) 'email': email,
+    if (includeCredentials) 'password': password,
     'phone_number': phoneNumber,
     'address': address,
     'entity_type': entityType,
-    if (companyName != null) 'company_name': companyName,
-    'age': age,
+    'company_name': entityType == 'Company' ? (companyName ?? '') : '',
+    'date_of_birth': dateOfBirth,
     'gender': gender,
-    if (farms != null) 'farms': farms,
+    'farms': farms,
+    'preferred_lang': preferredLang,
   };
 }

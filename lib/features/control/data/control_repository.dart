@@ -1,31 +1,27 @@
 import '../../../core/network/api_client.dart';
+import '../../../core/network/sse.dart';
 import 'control_models.dart';
 
-/// Talks to the backend's `/control` router — the same endpoints the web
-/// dashboard uses for actuators and automation schedules.
-///
-/// Auth is the `user_id` credential, passed as a query parameter on GET and
-/// DELETE and in the body on POST/PUT, matching the deployed API.
+/// The backend's `/control` router, called exactly as the web
+/// `ControlAutomationView.js`, `AutomationTimer.js`, `ScheduleBuilderModal.js`
+/// and `IrrigationPlanModal.js` call it.
 class ControlRepository {
   ControlRepository(this._api);
 
   final ApiClient _api;
 
-  int get _uid => _api.userId ?? 0;
+  ApiClient get api => _api;
+
+  int? get userId => _api.userId;
 
   // ── Actuators ──────────────────────────────────────────────────────────
   Future<List<Actuator>> actuators() async {
     final data = await _api.get('/control/actuators', query: _api.authQuery());
-    if (data is List) {
-      return data
-          .whereType<Map>()
-          .map((e) => Actuator.fromJson(e.cast<String, dynamic>()))
-          .toList();
-    }
-    return const [];
+    if (data is! List) return const [];
+    return data.whereType<Map>().map((e) => Actuator.fromJson(asMap(e))).toList();
   }
 
-  /// Last-known state for every actuator, keyed by actuator id.
+  /// `states{[id]: {db_state, mqtt_feedback}}`, keyed by actuator id.
   Future<Map<int, ActuatorLiveState>> actuatorStates() async {
     final data = await _api.get(
       '/control/actuators/states/all',
@@ -37,60 +33,47 @@ class ControlRepository {
     for (final entry in states.entries) {
       final id = int.tryParse('${entry.key}');
       if (id == null || entry.value is! Map) continue;
-      out[id] = ActuatorLiveState.fromJson(
-        (entry.value as Map).cast<String, dynamic>(),
-      );
+      out[id] = ActuatorLiveState.fromJson(asMap(entry.value));
     }
     return out;
   }
 
-  /// Sends a command. [action] is one of `on`, `off`, `set_rgb`,
-  /// `set_brightness`, `set_value`.
-  Future<void> command(
-    int actuatorId, {
-    required String action,
-    Object? value,
-    int? durationMinutes,
-  }) async {
+  /// `POST /control/actuators/{id}/command` with `{user_id, ...command}`:
+  /// `{action: on|off}`, `{action: set_rgb, value: {r,g,b,brightness}}` or
+  /// `{action: set_brightness, value: 0-100}`.
+  Future<void> command(int actuatorId, Map<String, dynamic> command) async {
     await _api.post(
       '/control/actuators/$actuatorId/command',
-      body: {
-        'user_id': _uid,
-        'action': action,
-        if (value != null) 'value': value,
-        if (durationMinutes != null) 'duration_minutes': durationMinutes,
-      },
+      body: {'user_id': _api.userId, ...command},
     );
   }
 
   // ── Schedules ──────────────────────────────────────────────────────────
   Future<List<Schedule>> schedules() async {
     final data = await _api.get('/control/schedules', query: _api.authQuery());
-    if (data is List) {
-      return data
-          .whereType<Map>()
-          .map((e) => Schedule.fromJson(e.cast<String, dynamic>()))
-          .toList();
-    }
-    return const [];
+    if (data is! List) return const [];
+    return data.whereType<Map>().map((e) => Schedule.fromJson(asMap(e))).toList();
   }
 
-  Future<void> createSchedule(Schedule s) async {
+  /// [withUser] false sends the body as given (the irrigation planner does
+  /// not send `user_id`; the server fills in the caller's own id).
+  Future<void> createSchedule(
+    Map<String, dynamic> payload, {
+    bool withUser = true,
+  }) async {
     await _api.post(
       '/control/schedules',
-      body: {'user_id': _uid, ...s.toJson()},
+      body: withUser ? {...payload, 'user_id': _api.userId} : payload,
     );
   }
 
-  Future<void> updateSchedule(int id, Schedule s) async {
+  Future<void> updateSchedule(int id, Map<String, dynamic> payload) async {
     await _api.put(
       '/control/schedules/$id',
-      body: {'user_id': _uid, ...s.toJson()},
+      body: {...payload, 'user_id': _api.userId},
     );
   }
 
-  /// Flips `is_active`. The server owns the new value — it toggles whatever it
-  /// currently holds rather than accepting one from the client.
   Future<void> toggleSchedule(int id) async {
     await _api.post('/control/schedules/$id/toggle', query: _api.authQuery());
   }
@@ -105,29 +88,37 @@ class ControlRepository {
       '/control/sensor-devices',
       query: _api.authQuery(),
     );
-    if (data is List) {
-      return data
-          .whereType<Map>()
-          .map((e) => SensorDevice.fromJson(e.cast<String, dynamic>()))
-          .toList();
-    }
-    return const [];
+    if (data is! List) return const [];
+    return data
+        .whereType<Map>()
+        .map((e) => SensorDevice.fromJson(asMap(e)))
+        .toList();
   }
 
-  /// Streams optimal automation recommendations generated by the LLM based on farm context.
-  Stream<ChatToken> suggestAutomationStream({
-    int? farmId,
-    List<int>? deviceIds,
-    String lang = 'en',
-  }) {
-    return _api.streamChatTokens(
-      '/control/suggest-automation/stream',
-      body: {
-        'user_id': _uid,
-        if (farmId != null) 'farm_id': farmId,
-        if (deviceIds != null) 'selected_device_ids': deviceIds,
-        'lang': lang,
-      },
+  // ── Automation status (AutomationTimer.js) ─────────────────────────────
+  /// Returns the parsed status and the raw `server_time`.
+  Future<({AutomationStatus status, String? serverTime})>
+  automationStatus() async {
+    final data = await _api.get('/control/automation-status');
+    final map = asMap(data);
+    return (
+      status: AutomationStatus.fromJson(map),
+      serverTime: map['server_time']?.toString(),
     );
   }
+
+  // ── AI suggestions ─────────────────────────────────────────────────────
+  /// `POST /control/suggest-automation-stream` with `{user_id, lang}`.
+  Stream<SseEvent> suggestAutomationStream({required String lang}) {
+    return _api.streamSse(
+      '/control/suggest-automation-stream',
+      body: {'user_id': _api.userId, 'lang': lang},
+    );
+  }
+
+  // ── Irrigation plan (IrrigationPlanModal.js) ───────────────────────────
+  Future<Map<String, dynamic>> contextMe() async => asMap(await _api.get('/context/me'));
+
+  Future<Map<String, dynamic>> irrigationPlan(Map<String, dynamic> body) async =>
+      asMap(await _api.post('/control/irrigation-plan', body: body));
 }

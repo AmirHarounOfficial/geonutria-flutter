@@ -1,7 +1,7 @@
 import 'package:equatable/equatable.dart';
 
-/// Result of a successful `/login`, `/google-login` (existing user) or
-/// `/google-register` call.
+/// Identity returned by `/login`, `/google-login`, `/google-register`
+/// (`issue_login_payload`) and `/me`.
 class LoginResult extends Equatable {
   const LoginResult({
     required this.token,
@@ -9,7 +9,15 @@ class LoginResult extends Equatable {
     required this.aiCredits,
     required this.teamCredits,
     this.role,
-    this.locale,
+    this.isAdmin = false,
+    this.name,
+    this.email,
+    this.picture,
+    this.defaultFarmId,
+    this.preferredLang,
+    this.uiTheme,
+    this.isGoogle = false,
+    this.hasPassword = true,
   });
 
   final String token;
@@ -17,7 +25,18 @@ class LoginResult extends Equatable {
   final int aiCredits;
   final int teamCredits;
   final String? role;
-  final String? locale;
+  final bool isAdmin;
+  final String? name;
+  final String? email;
+  final String? picture;
+  final int? defaultFarmId;
+  final String? preferredLang;
+  final String? uiTheme;
+  final bool isGoogle;
+  final bool hasPassword;
+
+  /// Kept for older call sites.
+  String? get locale => preferredLang;
 
   factory LoginResult.fromJson(Map<String, dynamic> j) => LoginResult(
     token: '${j['token'] ?? ''}',
@@ -25,11 +44,20 @@ class LoginResult extends Equatable {
     aiCredits: (j['ai_credits'] as num?)?.toInt() ?? 0,
     teamCredits: (j['team_credits'] as num?)?.toInt() ?? 0,
     role: j['role'] as String?,
-    locale: j['locale'] as String?,
+    // `isAdmin = !!json.is_admin || json.role === 'Admin'` (App.js).
+    isAdmin: j['is_admin'] == true || j['role'] == 'Admin',
+    name: j['name'] as String?,
+    email: j['email'] as String?,
+    picture: j['picture'] as String?,
+    defaultFarmId: (j['default_farm_id'] as num?)?.toInt(),
+    preferredLang: j['preferred_lang'] as String?,
+    uiTheme: j['ui_theme'] as String?,
+    isGoogle: j['is_google'] == true,
+    hasPassword: j['has_password'] != false,
   );
 
   @override
-  List<Object?> get props => [token, userId, aiCredits, teamCredits, role];
+  List<Object?> get props => [token, userId, aiCredits, teamCredits, role, isAdmin];
 }
 
 /// Returned by `/google-login` when the Google account is new and the backend

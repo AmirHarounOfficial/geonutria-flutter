@@ -37,14 +37,10 @@ class ConsultantOptions extends Equatable {
   final List<OptionItem> aerialPalms;
 
   static List<OptionItem> _list(dynamic v) => (v is List)
-      ? v
-          .whereType<Map>()
-          .map((e) => OptionItem.fromJson(e.cast<String, dynamic>()))
-          .toList()
+      ? v.whereType<Map>().where((e) => e['id'] is num).map((e) => OptionItem.fromJson(e.cast<String, dynamic>())).toList()
       : const [];
 
-  factory ConsultantOptions.fromJson(Map<String, dynamic> j) =>
-      ConsultantOptions(
+  factory ConsultantOptions.fromJson(Map<String, dynamic> j) => ConsultantOptions(
         devices: _list(j['devices']),
         leafScans: _list(j['leaf_scans']),
         soilScans: _list(j['soil_scans']),
@@ -55,24 +51,25 @@ class ConsultantOptions extends Equatable {
       );
 
   @override
-  List<Object?> get props =>
-      [devices, leafScans, soilScans, cropRecs, yieldPreds, satellites, aerialPalms];
+  List<Object?> get props => [devices, leafScans, soilScans, cropRecs, yieldPreds, satellites, aerialPalms];
 }
 
-/// A chat message in the consultation (role: user | assistant).
-///
-/// [imageDataUrl] (optional) holds an attached image as a `data:image/...`
-/// URL, used by the Advanced AI multimodal chat for display and for building
-/// the OpenAI-style multimodal request content.
+/// A consultation message. Assistant answers keep their original text and
+/// language so a language switch can restore or re-translate them (web).
 class ChatMessage extends Equatable {
-  const ChatMessage({required this.role, required this.content, this.imageDataUrl});
+  const ChatMessage({required this.role, required this.content, String? originalContent, this.originalLang})
+      : originalContent = originalContent ?? content;
   final String role;
   final String content;
-  final String? imageDataUrl;
+  final String originalContent;
+  final String? originalLang;
 
   bool get isUser => role == 'user';
   Map<String, dynamic> toJson() => {'role': role, 'content': content};
 
+  ChatMessage withContent(String c) =>
+      ChatMessage(role: role, content: c, originalContent: originalContent, originalLang: originalLang);
+
   @override
-  List<Object?> get props => [role, content, imageDataUrl];
+  List<Object?> get props => [role, content, originalContent, originalLang];
 }
